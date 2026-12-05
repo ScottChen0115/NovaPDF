@@ -47,7 +47,7 @@ struct SidebarView: View {
                             let selected = pdf.mode == .pages && !pdf.chosen.isEmpty ? pdf.chosen.contains(n) : pdf.pageNumber == n
                             let cell = Button { select(page, n) } label: {
                                 VStack(spacing: 8) {
-                                    Thumbnail(pdf: pdf, page: page, revision: pdf.revision)
+                                    Thumbnail(pdf: pdf, page: page, revision: pdf.session.record(for: page).revision)
                                         .clipShape(RoundedRectangle(cornerRadius: 6)).padding(3)
                                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Color.indigo : .clear, lineWidth: 1.5))
                                     Text("\(n)").font(.system(size: 11, weight: selected ? .semibold : .regular, design: .monospaced))
@@ -85,33 +85,27 @@ struct SidebarView: View {
         pdf.jump(page)
     }
     private var annotations: some View {
-        let _ = pdf.revision
-        let sections = (0..<pdf.count).compactMap { i -> (Int,[AnnotationEntry])? in
-            guard let page = pdf.document.page(at: i) else { return nil }
-            var groups = Set<String>()
-            let rows = page.annotations.filter { item in
-                guard item.isEditableObject else { return false }
-                if let id = item.userName, id.hasPrefix("NovaPDF.group.") {
-                    if item.novaRole == "mask" { return false }
-                    return groups.insert(id).inserted
-                }
-                return true
-            }.map { AnnotationEntry(page:page,n:i+1,annotation:$0) }
-            return rows.isEmpty ? nil : (i+1,rows)
-        }
+        let registry = pdf.session.annotations
+        let sections = registry.sections
         return Group {
             if sections.isEmpty { empty("暂无批注",symbol:"text.bubble") }
             else {
                 ScrollView {
                     LazyVStack(alignment:.leading,spacing:8) {
-                        ForEach(sections,id:\.0) { section in
-                            Text("第 \(section.0) 页").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            ForEach(section.1) { item in AnnotationRow(item:item,pdf:pdf) }
+                        ForEach(sections) { section in
+                            let n = pdf.number(of: section.page) ?? 1
+                            Text("第 \(n) 页").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            ForEach(section.rows, id: \.self) { annotation in
+                                AnnotationRow(item: AnnotationEntry(page: section.page, n: n, annotation: annotation), pdf: pdf)
+                            }
                             Divider()
                         }
                     }.padding(.horizontal,12)
                 }
             }
+        }
+        .task(id: pdf.session.orderRevision) {
+            while !Task.isCancelled, registry.scanNext(in: pdf.document) { await Task.yield() }
         }
     }
     private func empty(_ title: String, symbol: String) -> some View {
@@ -158,7 +152,9 @@ private struct Thumbnail: View {
         .frame(width: 112, height: 138)
         .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
         .task(id: Key(page: ObjectIdentifier(page), revision: revision)) {
-            image = pdf.thumbnail(for: page)
+            image = nil
+            let result = await pdf.session.previews.image(for: page, session: pdf.session)
+            if !Task.isCancelled { image = result }
         }
     }
 }

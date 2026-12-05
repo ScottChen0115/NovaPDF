@@ -55,7 +55,7 @@ extension PDFController {
     func replacementObjects(_ draft: InlineDraft, format: TextFormat) -> [(PDFPage, PDFAnnotation)] {
         var rect = draft.bounds
         let size = (draft.text as NSString).size(withAttributes: [.font: format.font])
-        rect.size.width = min(draft.page.bounds(for: .mediaBox).maxX - rect.minX, max(rect.width, ceil(size.width) + 4))
+        rect.size.width = min(draft.page.bounds(for: .cropBox).maxX - rect.minX, max(rect.width, ceil(size.width) + 4))
         let wrapped = (draft.text as NSString).boundingRect(
             with: CGSize(width: max(1, rect.width - 3), height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: format.font])
@@ -81,7 +81,7 @@ extension PDFController {
             draft.text = text
             let before = (item.contents, item.font, item.fontColor, item.bounds)
             let bounds = replacementObjects(draft, format: style).last!.1.bounds
-            edit("编辑文字") {
+            edit("编辑文字", pages: [draft.page]) {
                 item.contents = text
                 item.font = style.font
                 item.fontColor = style.color
@@ -146,7 +146,7 @@ extension PDFController {
             }
         }
         guard matches > 0 else { throw WorkspaceError("没有找到可见的匹配文字。") }
-        edit("替换文字") {
+        edit("替换文字", pages: inserts.map(\.0) + updates.compactMap { $0.0.page }) {
             for (page, item) in inserts { page.addAnnotation(item) }
             for (item, _, after) in updates { item.contents = after }
         } revert: {
@@ -262,7 +262,11 @@ extension PDFController {
         for i in 0..<document.pageCount {
             for a in document.page(at: i)?.annotations ?? [] where a.novaRole == "folio" {
                 if let template = a.value(forAnnotationKey: .init(rawValue: "/NovaTemplate")) as? String {
-                    a.contents = folio(template, i + 1)
+                    let value = folio(template, i + 1)
+                    if a.contents != value, let page = a.page {
+                        a.contents = value
+                        session.invalidate([page])
+                    }
                 }
             }
         }

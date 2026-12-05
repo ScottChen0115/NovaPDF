@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class PDFController: NSObject {
-    var document: PDFDocument
+    let session: DocumentSession
+    var document: PDFDocument { session.document }
     var name: String
     let view = ReadingView()
     let undo: UndoManager
@@ -42,15 +43,10 @@ final class PDFController: NSObject {
     var draft: NoteDraft?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored var exportTask: Task<Void, Never>?
-    @ObservationIgnored private let thumbnailCache: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 120
-        return cache
-    }()
     @ObservationIgnored var focusSearch: (() -> Void)?
 
-    init(document: PDFDocument, name: String, undo: UndoManager) {
-        self.document = document
+    init(document: PDFDocument, name: String, undo: UndoManager, lease: SnapshotLease? = nil) {
+        session = DocumentSession(document: document, lease: lease)
         self.name = name
         self.undo = undo
         self.isLocked = document.isLocked
@@ -107,13 +103,13 @@ final class PDFController: NSObject {
     func refreshOutline() {
         outline = document.outlineRoot.map { OutlineEntry(node: $0).children ?? [] } ?? []
     }
-    func thumbnail(for page: PDFPage) -> NSImage {
-        let key = "\(ObjectIdentifier(page).hashValue)-\(revision)-\(page.rotation)" as NSString
-        if let cached = thumbnailCache.object(forKey: key) { return cached }
-        let image = page.thumbnail(of: NSSize(width: 224, height: 276), for: .cropBox)
-        thumbnailCache.setObject(image, forKey: key)
-        return image
+    func closeSession() {
+        searchTask?.cancel()
+        cancelExport()
+        view.cancelInline()
+        select(nil)
     }
+
     func cancelExport() {
         exportTask?.cancel()
         exportTask = nil
@@ -150,8 +146,7 @@ final class PDFController: NSObject {
     }
     func fitWidth() {
         guard let page = view.currentPage else { return }
-        let box = page.bounds(for: view.displayBox)
-        let width = page.rotation % 180 == 0 ? box.width : box.height
+        guard let width = try? PageGeometryEngine(page).displayedSize.width else { return }
         let columns: CGFloat = [.twoUp, .twoUpContinuous].contains(view.displayMode) ? 2 : 1
         guard width > 0 else { return }
         view.autoScales = false
@@ -159,8 +154,7 @@ final class PDFController: NSObject {
     }
     func fitPage() {
         guard let page = view.currentPage else { return }
-        let box = page.bounds(for: view.displayBox)
-        let height = page.rotation % 180 == 0 ? box.height : box.width
+        guard let height = try? PageGeometryEngine(page).displayedSize.height else { return }
         guard height > 0 else { return }
         fitWidth()
         view.scaleFactor = max(view.minScaleFactor, min(view.scaleFactor, (view.bounds.height - 24) / height))
@@ -170,21 +164,21 @@ final class PDFController: NSObject {
     }
 
     // Register the reciprocal edit even during undo, so AppKit also builds the redo stack.
-    func edit(_ title: String, apply: @escaping @MainActor () -> Void,
+    func edit(_ title: String, pages: [PDFPage], apply: @escaping @MainActor () -> Void,
               revert: @escaping @MainActor () -> Void) {
         let opensGroup = undo.groupingLevel == 0 && !undo.isUndoing && !undo.isRedoing
         if opensGroup { undo.beginUndoGrouping() }
         apply()
         view.window?.makeFirstResponder(view)
         undo.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.edit(title, apply: revert, revert: apply) }
+            MainActor.assumeIsolated { target.edit(title, pages: pages, apply: revert, revert: apply) }
         }
         undo.setActionName(title)
         if opensGroup { undo.endUndoGrouping() }
+        session.invalidate(pages)
         revision += 1
         syncUndo()
         view.refreshAdornments()
-        view.layoutDocumentView()
         view.documentView?.needsDisplay = true
         syncView()
     }
@@ -217,10 +211,10 @@ final class PDFController: NSObject {
         return changes.map(\.1)
     }
 
-    func note(on page: PDFPage, at point: CGPoint, text: String, type: PDFAnnotationSubtype) throws -> PDFAnnotation {
+    func note(on page: PDFPage, at point: CGPoint, text: String, type: PDFAnnotationSubtype, box displayBox: PDFDisplayBox = .cropBox) throws -> PDFAnnotation {
         guard document.allowsCommenting else { throw WorkspaceError("此文档限制批注。") }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw WorkspaceError("请输入便签内容。") }
-        let box = page.bounds(for: .mediaBox)
+        let box = page.bounds(for: displayBox)
         let width = min(box.width, type == .text ? 22 : 180)
         let height = min(box.height, type == .text ? 22 : 64)
         let rect = CGRect(x: max(box.minX, min(point.x, box.maxX - width)),
@@ -243,15 +237,15 @@ final class PDFController: NSObject {
         guard document.allowsCommenting else { throw WorkspaceError("此文档限制批注。") }
         let previous = annotation.contents
         guard previous != text else { return }
-        edit("编辑批注") { annotation.contents = text } revert: { annotation.contents = previous }
+        edit("编辑批注", pages: [annotation.page].compactMap { $0 }) { annotation.contents = text } revert: { annotation.contents = previous }
     }
     func add(_ items: [(PDFPage, PDFAnnotation)], title: String) {
         let annotations = items.flatMap { page, item in [(page, item)] + (item.popup.map { [(page, $0)] } ?? []) }
-        edit(title) { for (page, item) in annotations where !page.annotations.contains(item) { page.addAnnotation(item) } }
+        edit(title, pages: items.map(\.0)) { for (page, item) in annotations where !page.annotations.contains(item) { page.addAnnotation(item) } }
         revert: { for (page, item) in annotations.reversed() where page.annotations.contains(item) { page.removeAnnotation(item) } }
     }
     func attachPopup(to annotation: PDFAnnotation, page: PDFPage) {
-        let box = page.bounds(for: .mediaBox)
+        let box = page.bounds(for: .cropBox)
         let width = min(200, box.width), height = min(92, box.height)
         let bounds = CGRect(x: max(box.minX, min(annotation.bounds.maxX + 8, box.maxX - width)),
                             y: max(box.minY, min(annotation.bounds.minY, box.maxY - height)), width: width, height: height)
@@ -288,8 +282,10 @@ final class PDFController: NSObject {
             var results: [PDFSelection] = []
             for index in 0..<document.pageCount {
                 guard !Task.isCancelled else { return }
-                if let page = document.page(at: index) {
-                    for range in Self.ranges(of: needle, in: page.string ?? "") {
+                if let page = document.page(at: index), let source = session.source(for: page) {
+                    let ranges = await session.searchWorker.search(needle, in: source)
+                    guard !Task.isCancelled else { return }
+                    for range in ranges {
                         if let selection = page.selection(for: range) {
                             selection.color = NSColor.systemYellow.withAlphaComponent(0.55)
                             results.append(selection)
@@ -304,7 +300,7 @@ final class PDFController: NSObject {
             if let first = results.first { view.go(to: first) }
         }
     }
-    static func ranges(of query: String, in text: String) -> [NSRange] {
+    nonisolated static func ranges(of query: String, in text: String) -> [NSRange] {
         let string = text as NSString
         guard !query.isEmpty else { return [] }
         var cursor = 0

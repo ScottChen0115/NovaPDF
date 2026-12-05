@@ -132,8 +132,11 @@ struct ToolResult {
                 title = "已高亮第 \(n) 页引文"
             } else {
                 guard let x = args.x_ratio, let y = args.y_ratio else { throw WorkspaceError("缺少便签坐标。") }
-                let point = try PageGeometry.point(x: x, y: y, in: page.bounds(for: .mediaBox))
-                annotation = try pdf.note(on: page, at: point, text: args.note_text ?? "", type: .text)
+                let point = args.coordinate_space == "visual_crop"
+                    ? try PageGeometryEngine(page).point(x: x, y: y)
+                    : try PageGeometry.point(x: x, y: y, in: page.bounds(for: .mediaBox))
+                annotation = try pdf.note(on: page, at: point, text: args.note_text ?? "", type: .text,
+                                          box: args.coordinate_space == "visual_crop" ? .cropBox : .mediaBox)
                 title = "已批注第 \(n) 页"
             }
             pdf.jump(page, rect: annotation.bounds)

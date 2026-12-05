@@ -3,14 +3,21 @@ import SwiftUI
 
 @MainActor final class ReadingView: PDFView {
     weak var owner: PDFController?
-    private var monitor: Any?
+    private var hoverTracking: NSTrackingArea?
+    private var lastHoverTime: TimeInterval = -.infinity
+    private lazy var pointerClick: NSClickGestureRecognizer = {
+        let click = NSClickGestureRecognizer(target: self, action: #selector(inspectClick(_:)))
+        click.delaysPrimaryMouseButtonEvents = false
+        click.delegate = self
+        return click
+    }()
     private let overlay = PageAdornments()
     private var mini: NSHostingView<AnnotationBar>?
     private weak var barItem: PDFAnnotation?
     private var field: NSTextField?
     private var hover: (PDFPage, CGRect)?
     private var erasePrevious: CGPoint?
-    private var eraseUndo: UndoManager?
+    private var pendingErase = Set<PDFAnnotation>()
     private var gesture: Gesture?
     private var menuActions: [() -> Void] = []
     private struct Gesture {
@@ -22,15 +29,9 @@ import SwiftUI
         var original = CGRect.zero
         var handle: Int?
     }
-    @objc private func tearDownMonitor() {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
-        }
-    }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        tearDownMonitor()
+        removeGestureRecognizer(pointerClick)
         NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
         endErase()
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
@@ -39,7 +40,7 @@ import SwiftUI
         NotificationCenter.default.addObserver(
             self, selector: #selector(endErase), name: NSWindow.didResignKeyNotification, object: window)
         NotificationCenter.default.addObserver(
-            self, selector: #selector(tearDownMonitor), name: NSWindow.willCloseNotification, object: window)
+            self, selector: #selector(endErase), name: NSWindow.willCloseNotification, object: window)
         window.acceptsMouseMovedEvents = true
         overlay.reader = self
         if overlay.superview == nil { addSubview(overlay, positioned: .above, relativeTo: nil) }
@@ -50,12 +51,74 @@ import SwiftUI
             NotificationCenter.default.addObserver(
                 self, selector: #selector(refreshAdornments), name: NSView.boundsDidChangeNotification, object: clip)
         }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [
-            .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .keyDown, .mouseMoved,
-        ]) { [weak self] event in
-            let consumed = MainActor.assumeIsolated { self?.handleCanvasEvent(event) == true }
-            return consumed ? nil : event
+        addGestureRecognizer(pointerClick)
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTracking { removeTrackingArea(hoverTracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverTracking = area
+    }
+    override func mouseMoved(with event: NSEvent) {
+        if owner?.tool == .original, event.timestamp - lastHoverTime >= 0.016 {
+            lastHoverTime = event.timestamp
+            _ = handleCanvasEvent(event)
         }
+        super.mouseMoved(with: event)
+    }
+    override func mouseExited(with event: NSEvent) { setHover(nil); super.mouseExited(with: event) }
+
+    private func setHover(_ next: (PDFPage, CGRect)?) {
+        if let old = hover, let next, old.0 === next.0, old.1 == next.1 { return }
+        for (page, rect) in [hover, next].compactMap({ $0 }) {
+            overlay.setNeedsDisplay(convert(rect, from: page).insetBy(dx: -3, dy: -3))
+        }
+        hover = next
+    }
+
+    // Route explicit editing gestures to this view. Let PDFKit receive the complete
+    // native event sequence for text selection, widgets, links and scrolling.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let target = super.hitTest(point), let owner else { return super.hitTest(point) }
+        let local = convert(point, from: superview)
+        if let mini, !mini.isHidden, mini.frame.contains(local) { return target }
+        if let field, field.frame.contains(local) { return target }
+        guard !(target is NSScroller), let page = page(for: local, nearest: false) else { return target }
+        let p = convert(local, to: page)
+        if owner.tool != .pointer { return self }
+        if ["Link", "Widget"].contains(page.annotation(at: p)?.type ?? "") { return target }
+        if NSApp.currentEvent?.type == .rightMouseDown, hit(page,p) != nil || currentSelection != nil { return self }
+        if hit(page,p)?.type == "Stamp" { return self }
+        if let selected = owner.selected, selected.type == "Stamp", selected.page === page,
+           handles(selected.bounds).contains(where: { hypot($0.x-p.x, $0.y-p.y) * scaleFactor < 7 }) { return self }
+        if NSApp.currentEvent?.clickCount == 2, hit(page,p)?.type == "FreeText" { return self }
+        return target
+    }
+    @objc private func inspectClick(_ gesture: NSClickGestureRecognizer) {
+        guard owner?.tool == .pointer else { return }
+        let point = gesture.location(in: self)
+        guard let page = page(for: point, nearest: false) else { return }
+        let p = convert(point, to: page)
+        guard !(["Link", "Widget"].contains(page.annotation(at: p)?.type ?? "")) else { return }
+        if let item = hit(page,p) { owner?.select(item) }
+        else if owner?.selected != nil { owner?.selected = nil; refreshAdornments() }
+    }
+    override func mouseDown(with event: NSEvent) {
+        if !handleCanvasEvent(event) { super.mouseDown(with: event) }
+    }
+    override func mouseDragged(with event: NSEvent) {
+        if !handleCanvasEvent(event) { super.mouseDragged(with: event) }
+    }
+    override func mouseUp(with event: NSEvent) {
+        if !handleCanvasEvent(event) { super.mouseUp(with: event) }
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        if !handleCanvasEvent(event) { super.rightMouseDown(with: event) }
+    }
+    override func keyDown(with event: NSEvent) {
+        if !handleCanvasEvent(event) { super.keyDown(with: event) }
     }
     override func layout() {
         super.layout()
@@ -106,8 +169,8 @@ import SwiftUI
     }
     @objc private func endErase() {
         erasePrevious = nil
-        eraseUndo?.endUndoGrouping()
-        eraseUndo = nil
+        pendingErase.removeAll()
+        overlay.needsDisplay = true
     }
     private func erase(to point: CGPoint, owner: PDFController) {
         let previous = erasePrevious ?? point
@@ -118,7 +181,14 @@ import SwiftUI
             if let page = page(for: cursor, nearest: false), let item = hit(page, convert(cursor, to: page)),
                 item.novaRole == nil
             {
-                owner.attempt { try owner.delete(item) }
+                if pendingErase.insert(item).inserted {
+                    for member in owner.group(item) {
+                        pendingErase.insert(member)
+                        if let page = member.page {
+                            overlay.setNeedsDisplay(convert(member.bounds, from: page).insetBy(dx: -2, dy: -2))
+                        }
+                    }
+                }
             }
         }
         erasePrevious = point
@@ -146,7 +216,11 @@ import SwiftUI
         if erasePrevious != nil {
             if event.type == .leftMouseDragged || event.type == .leftMouseUp {
                 erase(to: point, owner: owner)
-                if event.type == .leftMouseUp { endErase() }
+                if event.type == .leftMouseUp {
+                    let items = pendingErase.filter { $0.page != nil }
+                    endErase()
+                    if !items.isEmpty { owner.attempt { try owner.exchange(removing: Array(items), adding: [], title: "擦除批注") } }
+                }
                 return true
             }
             if event.type == .leftMouseDown { endErase() }
@@ -170,11 +244,10 @@ import SwiftUI
             if owner.tool == .original, let line = page.selectionForLine(at: p),
                 line.bounds(for: page).insetBy(dx: -2, dy: -2).contains(p)
             {
-                hover = (page, line.bounds(for: page))
+                setHover((page, line.bounds(for: page)))
             } else {
-                hover = nil
+                setHover(nil)
             }
-            overlay.needsDisplay = true
             return false
         }
         let item = hit(page, p)
@@ -183,8 +256,7 @@ import SwiftUI
         if field != nil { finishInline() }
         if owner.tool == .eraser {
             guard owner.document.allowsCommenting else { return true }
-            eraseUndo = owner.undo
-            owner.undo.beginUndoGrouping()
+            window.makeFirstResponder(self)
             erase(to: point, owner: owner)
             return true
         }
@@ -297,7 +369,7 @@ import SwiftUI
                 let after = object.bounds
                 let before = g.original
                 if before != after {
-                    owner.edit("调整图像") {
+                    owner.edit("调整图像", pages: [g.page]) {
                         object.bounds = after
                     } revert: {
                         object.bounds = before
@@ -346,6 +418,10 @@ import SwiftUI
             path.lineWidth = 1
             if dashed { path.setLineDash([4, 3], count: 2, phase: 0) }
             path.stroke()
+        }
+        NSColor.systemRed.withAlphaComponent(0.22).setFill()
+        for item in pendingErase {
+            if let page = item.page { convert(item.bounds, from: page).fill() }
         }
         if let (page, rect) = hover, owner.tool == .original, owner.inline == nil {
             outline(convert(rect, from: page), true)
@@ -481,6 +557,13 @@ import SwiftUI
     }
     @objc private func invokeMenu(_ sender: NSMenuItem) {
         if menuActions.indices.contains(sender.tag) { menuActions[sender.tag]() }
+    }
+}
+extension ReadingView: NSGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer, shouldRecognizeSimultaneouslyWith other: NSGestureRecognizer) -> Bool { true }
+    func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
+        let point = convert(event.locationInWindow, from: nil)
+        return owner?.tool == .pointer && field == nil && !(mini.map { !$0.isHidden && $0.frame.contains(point) } ?? false)
     }
 }
 private final class InlineField: NSTextField {

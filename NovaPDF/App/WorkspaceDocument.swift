@@ -3,6 +3,55 @@ import SwiftUI
 import PDFKit
 
 final class WorkspaceDocument: NSDocument {
+    private var lease: SnapshotLease?
+    override func read(from url: URL, ofType typeName: String) throws {
+        let (document, lease) = try DocumentFileStore.open(url)
+        try MainActor.assumeIsolated { try install(document, lease: lease) }
+    }
+
+    @MainActor private func install(_ document: PDFDocument, lease: SnapshotLease?) throws {
+        guard document.isLocked || document.pageCount > 0 else { throw WorkspaceError("文档为空或已损坏。") }
+        self.lease = lease
+        loaded = document
+        if let previous = workspace {
+            previous.agent.stop()
+            previous.pdf.closeSession()
+            let frame = previous.window?.frame
+            removeWindowController(previous)
+            previous.close()
+            undoManager?.removeAllActions()
+            makeWindowControllers()
+            if let frame { workspace?.window?.setFrame(frame, display: false) }
+            showWindows()
+        }
+    }
+
+    override func canAsynchronouslyWrite(to url: URL, ofType typeName: String,
+                                         for saveOperation: NSDocument.SaveOperationType) -> Bool { false }
+
+    override func write(to url: URL, ofType typeName: String) throws {
+        try MainActor.assumeIsolated { try writePDF(to: url) }
+    }
+
+    @MainActor private func writePDF(to url: URL) throws {
+        workspace?.pdf.view.finishInline()
+        guard let loaded, !loaded.isLocked else { throw WorkspaceError("请先解锁文档。") }
+        let directory = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                                     appropriateFor: url, create: true)
+        let temporary = directory.appendingPathComponent("document.pdf")
+        defer {
+            try? FileManager.default.removeItem(at: temporary)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        guard loaded.write(to: temporary), let check = PDFDocument(url: temporary),
+              (!loaded.isEncrypted || check.isEncrypted),
+              check.isLocked || check.pageCount == loaded.pageCount else { throw WorkspaceError("无法完整写入 PDF。") }
+        if FileManager.default.fileExists(atPath: url.path) {
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
+        } else {
+            try FileManager.default.moveItem(at: temporary, to: url)
+        }
+    }
     private var loaded: PDFDocument?
     private var workspace: WorkspaceWindow?
     override class var autosavesInPlace: Bool { false }
@@ -12,7 +61,7 @@ final class WorkspaceDocument: NSDocument {
             guard let pdf = PDFDocument(data: data), pdf.isLocked || pdf.pageCount > 0 else {
                 throw WorkspaceError("文档为空或已损坏。")
             }
-            loaded = pdf
+            try install(pdf, lease: nil)
         }
     }
     override func data(ofType typeName: String) throws -> Data {
@@ -25,7 +74,7 @@ final class WorkspaceDocument: NSDocument {
         guard let loaded else { return }
         let manager = undoManager ?? UndoManager()
         undoManager = manager
-        let controller = PDFController(document: loaded, name: fileURL?.lastPathComponent ?? "NovaPDF 使用指南", undo: manager)
+        let controller = PDFController(document: loaded, name: fileURL?.lastPathComponent ?? "NovaPDF 使用指南", undo: manager, lease: lease)
         controller.inspectorVisible = fileURL == nil
         let window = WorkspaceWindow(pdf: controller)
         workspace = window
@@ -42,8 +91,7 @@ final class WorkspaceDocument: NSDocument {
     }
     override func close() {
         workspace?.agent.stop()
-        workspace?.pdf.cancelExport()
-        workspace?.pdf.select(nil)
+        workspace?.pdf.closeSession()
         super.close()
     }
 }

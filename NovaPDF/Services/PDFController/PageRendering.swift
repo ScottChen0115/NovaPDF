@@ -17,15 +17,14 @@ enum PageRendering {
         else { throw WorkspaceError("页面尺寸超出可渲染范围。") }
         return ctx
     }
-    static func geometry(_ page: PDFPage) -> (CGRect, CGAffineTransform) {
-        let box = page.bounds(for: .cropBox)
-        let transform = page.transform(for: .cropBox)
-        let rotated = box.applying(transform).standardized
-        let normalize = transform.concatenating(CGAffineTransform(translationX: -rotated.minX, y: -rotated.minY))
-        return (CGRect(origin: .zero, size: rotated.size), normalize)
+    static func geometry(_ page: PDFPage) throws -> (CGRect, CGAffineTransform) {
+        let geometry = try PageGeometryEngine(page)
+        let size = geometry.displayedSize
+        let pixels = CGAffineTransform(a: size.width, b: 0, c: 0, d: -size.height, tx: 0, ty: size.height)
+        return (CGRect(origin: .zero, size: size), geometry.pageToVisual.concatenating(pixels))
     }
     static func image(_ page: PDFPage, scale: CGFloat = 2) throws -> CGImage {
-        let (bounds, _) = geometry(page)
+        let (bounds, _) = try geometry(page)
         guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else {
             throw WorkspaceError("页面边界无效。")
         }
@@ -89,7 +88,7 @@ enum PageRendering {
         for i in 0..<document.pageCount {
             try autoreleasepool {
                 guard let page = document.page(at: i) else { throw WorkspaceError("无法读取页面。") }
-                var box = geometry(page).0
+                var box = try geometry(page).0
                 let bitmap = try image(page, scale: 3)
                 let boxData = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
                 output.beginPDFPage([kCGPDFContextMediaBox: boxData] as CFDictionary)
@@ -120,7 +119,7 @@ enum PageRendering {
                 await progress(i + 1, total)
                 try autoreleasepool {
                     guard let page = document.page(at: i) else { throw WorkspaceError("无法读取页面。") }
-                    var box = geometry(page).0
+                    var box = try geometry(page).0
                     let bitmap = try image(page, scale: 3)
                     let boxData = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
                     output.beginPDFPage([kCGPDFContextMediaBox: boxData] as CFDictionary)
@@ -147,6 +146,7 @@ enum PageRendering {
         let boxData = Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size)
         output.beginPDFPage([kCGPDFContextMediaBox: boxData] as CFDictionary)
         output.saveGState()
+        output.concatenate(page.transform(for: .mediaBox).inverted())
         page.draw(with: .mediaBox, to: output)
         output.restoreGState()
         output.saveGState()
@@ -176,7 +176,7 @@ enum PageRendering {
     }
     @MainActor static func recognize(_ page: PDFPage) async throws -> [OCRLine] {
         let bitmap = try image(page)
-        let (box, transform) = geometry(page)
+        let (box, transform) = try geometry(page)
         let job = Task.detached(priority: .userInitiated) {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate

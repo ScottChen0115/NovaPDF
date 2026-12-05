@@ -7,20 +7,21 @@ extension PDFController {
         guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制页面编辑。") }
         guard !numbers.isEmpty, Set(numbers).count == numbers.count else { throw WorkspaceError("请选择互不重复的页码。") }
         let selected = try numbers.sorted().map(page)
-        let original = (0..<count).compactMap(document.page(at:))
         switch operation {
         case "rotate_cw", "rotate_ccw":
             let angles = selected.map(\.rotation)
             let step = operation == "rotate_cw" ? 90 : 270
-            edit("旋转页面") {
+            edit("旋转页面", pages: selected) {
                 for (page, angle) in zip(selected, angles) { page.rotation = (angle + step) % 360 }
             } revert: {
                 for (page, angle) in zip(selected, angles) { page.rotation = angle }
             }
         case "delete":
+            let original = (0..<count).compactMap(document.page(at:))
             guard selected.count < original.count else { throw WorkspaceError("文档至少需要保留一页。") }
             changeOrder(from: original, to: original.filter { !selected.contains($0) }, title: "删除页面")
         case "move":
+            let original = (0..<count).compactMap(document.page(at:))
             guard let destination, (1...(original.count - selected.count + 1)).contains(destination)
             else { throw WorkspaceError("目标页码超出可移动范围。") }
             var desired = original.filter { !selected.contains($0) }
@@ -30,7 +31,8 @@ extension PDFController {
         }
     }
     func changeOrder(from before: [PDFPage], to after: [PDFPage], title: String) {
-        edit(title) { [weak self] in self?.installOrder(after) } revert: { [weak self] in self?.installOrder(before) }
+        session.willChangeOrder(before)
+        edit(title, pages: []) { [weak self] in self?.installOrder(after) } revert: { [weak self] in self?.installOrder(before) }
     }
     private func installOrder(_ pages: [PDFPage]) {
         let previous = view.currentPage
@@ -47,6 +49,8 @@ extension PDFController {
         view.layoutDocumentView()
         if let previous, number(of: previous) != nil { jump(previous) }
         else if let page = document.page(at: min(max(0, position - 1), pages.count - 1)) { jump(page) }
+        session.orderRevision += 1
+        session.annotations.resetOrder()
         refreshFolios()
         refreshOutline()
         refreshSearch()
@@ -74,8 +78,7 @@ extension PDFController {
             let pages = (0..<count).compactMap(document.page(at:))
             var incoming: [PDFPage] = []
             for url in panel.urls {
-                let data = try Data(contentsOf: url)
-                guard let source = PDFDocument(data: data), !source.isLocked, source.allowsDocumentAssembly, source.pageCount > 0
+                guard let source = PDFDocument(url: url), !source.isLocked, source.allowsDocumentAssembly, source.pageCount > 0
                 else { throw WorkspaceError("无法插入文件「\(url.lastPathComponent)」。") }
                 for index in 0..<source.pageCount {
                     guard let copy = source.page(at: index)?.copy() as? PDFPage else { throw WorkspaceError("无法复制页面。") }

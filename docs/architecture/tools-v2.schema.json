@@ -1,0 +1,1422 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NovaPDF tool call v2 (host validation contract)",
+  "description": "One call against the active document. IDs, grants, cross-field checks and budgets are enforced by the host after schema validation.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/get_pdf_overview"
+    },
+    {
+      "$ref": "#/$defs/list_pages"
+    },
+    {
+      "$ref": "#/$defs/list_outline"
+    },
+    {
+      "$ref": "#/$defs/list_annotations"
+    },
+    {
+      "$ref": "#/$defs/read_page_text"
+    },
+    {
+      "$ref": "#/$defs/search_in_pdf"
+    },
+    {
+      "$ref": "#/$defs/semantic_search_pdf"
+    },
+    {
+      "$ref": "#/$defs/read_section"
+    },
+    {
+      "$ref": "#/$defs/summarize_sections"
+    },
+    {
+      "$ref": "#/$defs/run_ocr_on_pages"
+    },
+    {
+      "$ref": "#/$defs/inspect_page_region_visually"
+    },
+    {
+      "$ref": "#/$defs/jump_to_page"
+    },
+    {
+      "$ref": "#/$defs/propose_text_edits"
+    },
+    {
+      "$ref": "#/$defs/propose_highlights_and_margin_notes"
+    },
+    {
+      "$ref": "#/$defs/propose_page_note"
+    },
+    {
+      "$ref": "#/$defs/propose_annotation_removals"
+    },
+    {
+      "$ref": "#/$defs/propose_outline_tree"
+    },
+    {
+      "$ref": "#/$defs/propose_redactions"
+    },
+    {
+      "$ref": "#/$defs/propose_page_organization"
+    },
+    {
+      "$ref": "#/$defs/propose_watermark"
+    },
+    {
+      "$ref": "#/$defs/propose_header_footer"
+    },
+    {
+      "$ref": "#/$defs/prepare_markdown_export"
+    }
+  ],
+  "$defs": {
+    "rect": {
+      "type": "object",
+      "properties": {
+        "left": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "top": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "right": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "bottom": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "left",
+        "top",
+        "right",
+        "bottom"
+      ],
+      "additionalProperties": false
+    },
+    "range": {
+      "type": "object",
+      "properties": {
+        "first": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Current-document page ID issued by the host; stable across reordering."
+        },
+        "last": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Current-document page ID issued by the host; stable across reordering."
+        }
+      },
+      "required": [
+        "first",
+        "last"
+      ],
+      "additionalProperties": false
+    },
+    "spanEdit": {
+      "type": "object",
+      "properties": {
+        "anchor_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Verified anchor ID returned by reading, search, OCR or region selection."
+        },
+        "expected": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Exact original visible span"
+        },
+        "replacement": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "anchor_id",
+        "expected",
+        "replacement"
+      ],
+      "additionalProperties": false
+    },
+    "markup": {
+      "type": "object",
+      "properties": {
+        "anchor_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Verified anchor ID returned by reading, search, OCR or region selection."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "highlight",
+            "underline",
+            "strike",
+            "margin_note"
+          ]
+        },
+        "color": {
+          "type": "string",
+          "enum": [
+            "amber",
+            "mint",
+            "sky",
+            "rose",
+            "lavender"
+          ]
+        },
+        "comment": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Note or explanation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "anchor_id",
+        "kind",
+        "color",
+        "comment"
+      ],
+      "additionalProperties": false
+    },
+    "outlineRow": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Unique request-local node key"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Earlier node key; null is root"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Bookmark title"
+        },
+        "anchor_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Verified anchor ID returned by reading, search, OCR or region selection."
+        }
+      },
+      "required": [
+        "key",
+        "parent",
+        "title",
+        "anchor_id"
+      ],
+      "additionalProperties": false
+    },
+    "redaction": {
+      "type": "object",
+      "properties": {
+        "page_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Current-document page ID issued by the host; stable across reordering."
+        },
+        "rect": {
+          "$ref": "#/$defs/rect"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Reason, without repeating the confidential value"
+        }
+      },
+      "required": [
+        "page_id",
+        "rect",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "get_pdf_overview": {
+      "description": "Read identity, revision, page labels, permissions, selection and outline roots.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "get_pdf_overview"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "list_pages": {
+      "description": "Enumerate stable page IDs, boxes, rotations and text-layer status in display order.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "list_pages"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Opaque cursor bound to this document snapshot; null starts a query."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "description": "Page descriptors per batch"
+            }
+          },
+          "required": [
+            "cursor",
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "list_outline": {
+      "description": "List bookmark nodes with destinations and section IDs.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "list_outline"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "parent_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Parent outline ID or null for roots"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Opaque cursor bound to this document snapshot; null starts a query."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "parent_id",
+            "cursor"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "list_annotations": {
+      "description": "Resolve editable annotation IDs and groups; null filters select all within authorized scope.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "list_annotations"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/range"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "highlight",
+                    "underline",
+                    "strike",
+                    "ink",
+                    "note",
+                    "shape",
+                    "text",
+                    "image"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "amber",
+                    "mint",
+                    "sky",
+                    "rose",
+                    "lavender"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "contains": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "Case-folded text filter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Opaque cursor bound to this document snapshot; null starts a query."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "scope",
+            "kind",
+            "color",
+            "contains",
+            "cursor"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "read_page_text": {
+      "description": "Read bounded passages and verified anchors; return cursor and coverage.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "read_page_text"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "$ref": "#/$defs/range"
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Opaque cursor bound to this document snapshot; null starts a query."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "token_budget": {
+              "type": "integer",
+              "minimum": 128,
+              "maximum": 8192,
+              "description": "Maximum returned text tokens"
+            }
+          },
+          "required": [
+            "scope",
+            "cursor",
+            "token_budget"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "search_in_pdf": {
+      "description": "Search visible content; regex evaluation is bounded and cancellable.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "search_in_pdf"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "Literal text or regular expression"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "literal",
+                "word",
+                "regex"
+              ]
+            },
+            "case_sensitive": {
+              "type": "boolean"
+            },
+            "scope": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/range"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Opaque cursor bound to this document snapshot; null starts a query."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "query",
+            "mode",
+            "case_sensitive",
+            "scope",
+            "cursor"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "semantic_search_pdf": {
+      "description": "Fuse lexical and semantic retrieval. Return ranked anchors and index coverage.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "semantic_search_pdf"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Question in natural language"
+            },
+            "scope": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/range"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32,
+              "description": "Maximum distinct chunks"
+            }
+          },
+          "required": [
+            "query",
+            "scope",
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "read_section": {
+      "description": "Read outline section or host-generated segment within a context budget.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "read_section"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "section_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Section returned by overview or list_outline"
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Opaque cursor bound to this document snapshot; null starts a query."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "token_budget": {
+              "type": "integer",
+              "minimum": 128,
+              "maximum": 8192,
+              "description": "Maximum returned text tokens"
+            }
+          },
+          "required": [
+            "section_id",
+            "cursor",
+            "token_budget"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "summarize_sections": {
+      "description": "Schedule bounded map/reduce within the user-approved document and spend budget.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "summarize_sections"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "$ref": "#/$defs/range"
+            },
+            "focus": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Question or summary objective"
+            },
+            "language": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "description": "Output language tag"
+            }
+          },
+          "required": [
+            "scope",
+            "focus",
+            "language"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "run_ocr_on_pages": {
+      "description": "Recognize locally and return text, rectangles, confidence and coverage. Does not embed text.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "run_ocr_on_pages"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "pages": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Current-document page ID issued by the host; stable across reordering."
+              },
+              "minItems": 1,
+              "maxItems": 256,
+              "uniqueItems": true
+            },
+            "languages": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "zh-Hans",
+                  "zh-Hant",
+                  "en-US"
+                ]
+              },
+              "minItems": 1,
+              "maxItems": 3
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Opaque cursor bound to this document snapshot; null starts a query."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "pages",
+            "languages",
+            "cursor"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "inspect_page_region_visually": {
+      "description": "Inspect a crop only under a matching vision grant. Return provenance and capture transform.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "inspect_page_region_visually"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "page_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Current-document page ID issued by the host; stable across reordering."
+            },
+            "rect": {
+              "$ref": "#/$defs/rect"
+            },
+            "task": {
+              "type": "string",
+              "enum": [
+                "table",
+                "formula",
+                "describe",
+                "question"
+              ]
+            },
+            "question": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "Question about this crop"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "page_id",
+            "rect",
+            "task",
+            "question"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "jump_to_page": {
+      "description": "Reveal an existing destination in the active viewport; no document edit.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "jump_to_page"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "page_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Current-document page ID issued by the host; stable across reordering."
+            },
+            "anchor_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Verified anchor ID returned by reading, search, OCR or region selection."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "page_id",
+            "anchor_id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "propose_text_edits": {
+      "description": "Stage text overlay replacements with exact old-text preconditions.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "propose_text_edits"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Snapshot ID returned by overview. Host rejects stale proposals."
+            },
+            "edits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/spanEdit"
+              },
+              "minItems": 1,
+              "maxItems": 64
+            }
+          },
+          "required": [
+            "snapshot",
+            "edits"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "propose_highlights_and_margin_notes": {
+      "description": "Stage anchored markup or notes.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "propose_highlights_and_margin_notes"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Snapshot ID returned by overview. Host rejects stale proposals."
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/markup"
+              },
+              "minItems": 1,
+              "maxItems": 64
+            }
+          },
+          "required": [
+            "snapshot",
+            "items"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "propose_page_note": {
+      "description": "Stage a note at a point in rotated visual crop space, origin top-left.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "propose_page_note"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Snapshot ID returned by overview. Host rejects stale proposals."
+            },
+            "page_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Current-document page ID issued by the host; stable across reordering."
+            },
+            "x": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "y": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Note body"
+            }
+          },
+          "required": [
+            "snapshot",
+            "page_id",
+            "x",
+            "y",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "propose_annotation_removals": {
+      "description": "Stage removals of inspected annotations by ID, expanding linked groups.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "propose_annotation_removals"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Snapshot ID returned by overview. Host rejects stale proposals."
+            },
+            "annotation_ids": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Editable annotation ID returned by list_annotations"
+              },
+              "minItems": 1,
+              "maxItems": 256
+            }
+          },
+          "required": [
+            "snapshot",
+            "annotation_ids"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "propose_outline_tree": {
+      "description": "Stage a replacement outline subtree; validate unique keys, tree order and destinations.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "propose_outline_tree"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Snapshot ID returned by overview. Host rejects stale proposals."
+            },
+            "parent": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Existing parent or null for document root"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "nodes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/outlineRow"
+              },
+              "minItems": 1,
+              "maxItems": 256
+            }
+          },
+          "required": [
+            "snapshot",
+            "parent",
+            "nodes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "propose_redactions": {
+      "description": "Stage opaque regions for review and a separate sanitized export.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "propose_redactions"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Snapshot ID returned by overview. Host rejects stale proposals."
+            },
+            "regions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/redaction"
+              },
+              "minItems": 1,
+              "maxItems": 64
+            }
+          },
+          "required": [
+            "snapshot",
+            "regions"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "propose_page_organization": {
+      "description": "Stage changes in logical document order. Move before an unaffected destination; null means end.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "propose_page_organization"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Snapshot ID returned by overview. Host rejects stale proposals."
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "rotate_cw",
+                "rotate_ccw",
+                "move",
+                "delete"
+              ]
+            },
+            "pages": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Current-document page ID issued by the host; stable across reordering."
+              },
+              "minItems": 1,
+              "maxItems": 256,
+              "uniqueItems": true
+            },
+            "before_page": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Current-document page ID issued by the host; stable across reordering."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "snapshot",
+            "operation",
+            "pages",
+            "before_page"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "propose_watermark": {
+      "description": "Stage watermark set/removal over an explicit page range.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "propose_watermark"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Snapshot ID returned by overview. Host rejects stale proposals."
+            },
+            "scope": {
+              "$ref": "#/$defs/range"
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "set",
+                "remove"
+              ]
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "Visible watermark text"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "opacity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "angle": {
+              "type": "integer",
+              "minimum": -180,
+              "maximum": 180,
+              "description": "Counterclockwise visual degrees"
+            },
+            "style": {
+              "type": "string",
+              "enum": [
+                "single",
+                "tiled"
+              ]
+            },
+            "color": {
+              "type": "string",
+              "enum": [
+                "slate",
+                "red",
+                "blue"
+              ]
+            }
+          },
+          "required": [
+            "snapshot",
+            "scope",
+            "operation",
+            "text",
+            "opacity",
+            "angle",
+            "style",
+            "color"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "propose_header_footer": {
+      "description": "Stage editable header/footer over a range; templates accept {page} and {total}.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "propose_header_footer"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Snapshot ID returned by overview. Host rejects stale proposals."
+            },
+            "scope": {
+              "$ref": "#/$defs/range"
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "set",
+                "remove"
+              ]
+            },
+            "header": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "Header template"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "footer": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "Footer template"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "snapshot",
+            "scope",
+            "operation",
+            "header",
+            "footer"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "prepare_markdown_export": {
+      "description": "Prepare a cited local draft; destination and final write are chosen in host UI.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "prepare_markdown_export"
+        },
+        "arguments": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "$ref": "#/$defs/range"
+            },
+            "figures": {
+              "type": "boolean"
+            },
+            "tables": {
+              "type": "boolean"
+            },
+            "math": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "scope",
+            "figures",
+            "tables",
+            "math"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

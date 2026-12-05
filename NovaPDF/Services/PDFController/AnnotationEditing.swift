@@ -6,8 +6,7 @@ extension PDFController {
         guard document.allowsCommenting else { throw WorkspaceError("此文档限制编辑。") }
     }
     func group(_ item: PDFAnnotation) -> [PDFAnnotation] {
-        guard let id = item.userName, id.hasPrefix("NovaPDF.group.") else { return [item] }
-        return (0..<count).compactMap(document.page(at:)).flatMap(\.annotations).filter { $0.userName == id }
+        session.annotations.members(of: item, in: document)
     }
     func select(_ item: PDFAnnotation?) {
         selected = item
@@ -38,7 +37,7 @@ extension PDFController {
             for item in order.dropFirst(prefix) where !page.annotations.contains(item) { page.addAnnotation(item) }
         }
         if let selected, removedIDs.contains(ObjectIdentifier(selected)) { select(nil) }
-        edit(title) {
+        edit(title, pages: Array(pages)) {
             for (page, _, after) in states { restore(page, after) }
         } revert: {
             for (page, before, _) in states { restore(page, before) }
@@ -50,7 +49,7 @@ extension PDFController {
         let items = group(item).filter { $0.isMarkup || ["Text", "Ink", "Square"].contains($0.type ?? "") }
         let old = items.map(\.color)
         guard !items.isEmpty else { return }
-        edit("更改颜色") {
+        edit("更改颜色", pages: items.compactMap(\.page)) {
             for a in items { a.color = ink.color }
         } revert: {
             for (a, c) in zip(items, old) { a.color = c }
@@ -60,7 +59,7 @@ extension PDFController {
         try checkEditing()
         let items = group(item).filter { $0.novaRole != "mask" }
         let snapshots = items.map { ($0, $0.contents, $0.popup, $0.popup?.contents) }
-        edit("编辑备注") { [weak self] in
+        edit("编辑备注", pages: items.compactMap(\.page)) { [weak self] in
             for item in items {
                 guard let page = item.page else { continue }
                 if item.type != "FreeText" { item.contents = text }
@@ -127,7 +126,7 @@ extension PDFController {
         let oldColor = item.fontColor
         attempt {
             try checkEditing()
-            edit("调整文字格式") {
+            edit("调整文字格式", pages: [item.page].compactMap { $0 }) {
                 item.font = value.font
                 item.fontColor = value.color
             } revert: {

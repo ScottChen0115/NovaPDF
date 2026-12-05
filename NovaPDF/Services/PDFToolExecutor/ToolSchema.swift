@@ -51,9 +51,11 @@ struct ToolSchema: Encodable, Sendable {
             "page_number": .init("integer", "One-based page number."), "exact_quote": .init("string", "Verbatim text from the page."),
             "color": .init("string", "Highlight color.", values: ["yellow", "mint", "sky", "rose", "lavender"]),
             "comment": .init("string", "Optional annotation comment.")], optional: ["comment"]),
-        .init("add_page_note", "Add a sticky note using unrotated media-box coordinates.", [
+        .init("add_page_note", "Place a sticky note. Use visual_crop for the visible rotated page; omitting coordinate_space preserves legacy media-box ratios.", [
             "page_number": .init("integer", "One-based page number."), "x_ratio": .init("number", "0 at left, 1 at right."),
-            "y_ratio": .init("number", "0 at bottom, 1 at top."), "note_text": .init("string", "Text to put in the note.")]),
+            "y_ratio": .init("number", "visual_crop: 0 at top, 1 at bottom. Legacy: 0 at bottom."),
+            "coordinate_space": .init("string", "Choose visual_crop for new notes.", values: ["visual_crop", "legacy_media"]),
+            "note_text": .init("string", "Text to put in the note.")], optional: ["coordinate_space"]),
         .init("organize_pages", "Rotate, move, or delete the specified pages together. Deletion requires user confirmation.", [
             "operation": .init("string", "Page operation.", values: ["rotate_cw", "rotate_ccw", "move", "delete"]),
             "page_numbers": .init("array", "Distinct one-based page numbers, kept in document order.", items: .init(type: "integer")),
@@ -94,6 +96,7 @@ struct ToolArguments: Decodable {
     var exact_quote: String?
     var color: String?
     var comment: String?
+    var coordinate_space: String?
     var x_ratio: Double?
     var y_ratio: Double?
     var note_text: String?
