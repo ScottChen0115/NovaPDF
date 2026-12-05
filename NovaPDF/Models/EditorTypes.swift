@@ -1,0 +1,83 @@
+import PDFKit
+import SwiftUI
+
+enum CanvasTool: String {
+    case pointer, original, text, rectangle, pen, mask, eraser, note, highlight, underline, strike
+    var hint: String? {
+        switch self {
+        case .original: "点按文字行进行编辑"
+        case .text: "点按页面以添加文字"
+        case .rectangle, .mask: "在页面拖出矩形"
+        case .pen: "按住并拖动以绘制笔迹"
+        case .eraser: "点按或拖过批注即可擦除"
+        case .note: "点按页面以放置便签"
+        case .highlight, .underline, .strike: "拖选需要标记的文字"
+        case .pointer: nil
+        }
+    }
+    var markup: PDFAnnotationSubtype? {
+        switch self {
+        case .highlight: .highlight
+        case .underline: .underline
+        case .strike: .strikeOut
+        default: nil
+        }
+    }
+}
+enum EditorSheet: String, Identifiable {
+    case signature, watermark, folio, ocr, deletePages, clearPage, goToPage
+    var id: Self { self }
+}
+struct TextFormat: Equatable {
+    var family = "PingFang SC"
+    var size: CGFloat = 14
+    var color = NSColor.black
+    var bold = false
+    var italic = false
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.family == rhs.family && abs(lhs.size - rhs.size) < 0.01 && lhs.bold == rhs.bold && lhs.italic == rhs.italic
+            && lhs.color.usingColorSpace(.sRGB) == rhs.color.usingColorSpace(.sRGB)
+    }
+    var font: NSFont {
+        let base = NSFont(name: family, size: size) ?? NSFont.systemFont(ofSize: size)
+        var traits: NSFontTraitMask = []
+        if bold { traits.insert(.boldFontMask) }
+        if italic { traits.insert(.italicFontMask) }
+        return NSFontManager.shared.convert(base, toHaveTrait: traits)
+    }
+    init() {}
+    init(font: NSFont?, color: NSColor?, height: CGFloat) {
+        family = font?.familyName ?? "PingFang SC"
+        size = font?.pointSize ?? max(6, min(120, height * 0.82))
+        self.color = color ?? .black
+        if let font {
+            let traits = NSFontManager.shared.traits(of: font)
+            bold = traits.contains(.boldFontMask)
+            italic = traits.contains(.italicFontMask)
+        }
+    }
+}
+struct InlineDraft {
+    let page: PDFPage
+    let bounds: CGRect
+    var text: String
+    let paper: NSColor?
+    var existing: PDFAnnotation?
+    var initialFormat: TextFormat?
+}
+extension PDFAnnotation {
+    var novaRole: String? { value(forAnnotationKey: .init(rawValue: "/NovaRole")) as? String }
+    func tag(_ role: String) { setValue(role, forAnnotationKey: .init(rawValue: "/NovaRole")) }
+    var isPageDecoration: Bool { novaRole == "watermark" || novaRole == "folio" }
+    var isEditableObject: Bool { !["Link", "Widget", "Popup"].contains(type ?? "") }
+    var isMarkup: Bool { ["Highlight", "Underline", "StrikeOut"].contains(type ?? "") }
+    var caption: String {
+        if novaRole == "mask" { return "局部擦除" }
+        if novaRole == "watermark" { return "水印" }
+        if novaRole == "folio" { return "页眉页脚" }
+        return [
+            "Highlight": "高亮", "Underline": "下划线", "StrikeOut": "删除线", "Text": "便签", "FreeText": "文字框",
+            "Stamp": "图片 / 印章", "Square": "矩形框", "Ink": "笔迹",
+        ][type ?? ""] ?? "批注"
+    }
+}

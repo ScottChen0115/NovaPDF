@@ -1,0 +1,252 @@
+// !$*UTF8*$!
+{
+	"archiveVersion" = "1";
+	"classes" = {
+	};
+	"objectVersion" = "77";
+	"objects" = {
+		"89E1FD6268CC0F221A2BE178" = {
+			"isa" = "XCBuildConfiguration";
+			"name" = "Debug";
+			"buildSettings" = {
+				"SDKROOT" = "macosx";
+				"MACOSX_DEPLOYMENT_TARGET" = "14.0";
+				"SWIFT_VERSION" = "6.0";
+				"CLANG_ENABLE_MODULES" = "YES";
+				"CODE_SIGN_IDENTITY" = "-";
+				"ENABLE_USER_SCRIPT_SANDBOXING" = "YES";
+				"SWIFT_OPTIMIZATION_LEVEL" = "-Onone";
+				"ONLY_ACTIVE_ARCH" = "YES";
+				"ARCHS" = "$(NATIVE_ARCH_ACTUAL)";
+				"DEBUG_INFORMATION_FORMAT" = "dwarf";
+				"ENABLE_TESTABILITY" = "YES";
+				"SWIFT_TREAT_WARNINGS_AS_ERRORS" = "YES";
+				"GCC_TREAT_WARNINGS_AS_ERRORS" = "YES";
+				"LM_SKIP_METADATA_EXTRACTION" = "YES";
+			};
+		};
+		"E6DE6C99132752C914FEF632" = {
+			"isa" = "XCBuildConfiguration";
+			"name" = "Release";
+			"buildSettings" = {
+				"SDKROOT" = "macosx";
+				"MACOSX_DEPLOYMENT_TARGET" = "14.0";
+				"SWIFT_VERSION" = "6.0";
+				"CLANG_ENABLE_MODULES" = "YES";
+				"CODE_SIGN_IDENTITY" = "-";
+				"ENABLE_USER_SCRIPT_SANDBOXING" = "YES";
+				"SWIFT_OPTIMIZATION_LEVEL" = "-O";
+				"CODE_SIGN_INJECT_BASE_ENTITLEMENTS" = "NO";
+				"DEBUG_INFORMATION_FORMAT" = "dwarf";
+				"ENABLE_TESTABILITY" = "NO";
+				"SWIFT_TREAT_WARNINGS_AS_ERRORS" = "YES";
+				"GCC_TREAT_WARNINGS_AS_ERRORS" = "YES";
+				"LM_SKIP_METADATA_EXTRACTION" = "YES";
+			};
+		};
+		"FBD3510CED826C9DAA696E48" = {
+			"isa" = "XCConfigurationList";
+			"buildConfigurations" = ("89E1FD6268CC0F221A2BE178", "E6DE6C99132752C914FEF632");
+			"defaultConfigurationName" = "Release";
+			"defaultConfigurationIsVisible" = "0";
+		};
+		"E9B2E96ABC5F6856F2BE79CF" = {
+			"isa" = "XCBuildConfiguration";
+			"name" = "Debug";
+			"buildSettings" = {
+				"PRODUCT_NAME" = "$(TARGET_NAME)";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "studio.novapdf.app";
+				"LD_RUNPATH_SEARCH_PATHS" = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks";
+				"INFOPLIST_FILE" = "Info.plist";
+				"CODE_SIGN_ENTITLEMENTS" = "NovaPDF.entitlements";
+				"ENABLE_HARDENED_RUNTIME" = "YES";
+				"ENABLE_APP_SANDBOX" = "YES";
+			};
+		};
+		"5A8C91857F674E16E2724F47" = {
+			"isa" = "XCBuildConfiguration";
+			"name" = "Release";
+			"buildSettings" = {
+				"PRODUCT_NAME" = "$(TARGET_NAME)";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "studio.novapdf.app";
+				"LD_RUNPATH_SEARCH_PATHS" = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks";
+				"INFOPLIST_FILE" = "Info.plist";
+				"CODE_SIGN_ENTITLEMENTS" = "NovaPDF.entitlements";
+				"ENABLE_HARDENED_RUNTIME" = "YES";
+				"ENABLE_APP_SANDBOX" = "YES";
+			};
+		};
+		"3ADB3100893F0122E432328D" = {
+			"isa" = "XCConfigurationList";
+			"buildConfigurations" = ("E9B2E96ABC5F6856F2BE79CF", "5A8C91857F674E16E2724F47");
+			"defaultConfigurationName" = "Release";
+			"defaultConfigurationIsVisible" = "0";
+		};
+		"0F3D67935A4F199E058A017A" = {
+			"isa" = "XCBuildConfiguration";
+			"name" = "Debug";
+			"buildSettings" = {
+				"PRODUCT_NAME" = "$(TARGET_NAME)";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "studio.novapdf.tests";
+				"LD_RUNPATH_SEARCH_PATHS" = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks";
+				"GENERATE_INFOPLIST_FILE" = "YES";
+				"TEST_HOST" = "$(BUILT_PRODUCTS_DIR)/NovaPDF.app/Contents/MacOS/NovaPDF";
+				"BUNDLE_LOADER" = "$(TEST_HOST)";
+			};
+		};
+		"20B70E15FDC36C625E57F658" = {
+			"isa" = "XCBuildConfiguration";
+			"name" = "Release";
+			"buildSettings" = {
+				"PRODUCT_NAME" = "$(TARGET_NAME)";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "studio.novapdf.tests";
+				"LD_RUNPATH_SEARCH_PATHS" = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks";
+				"GENERATE_INFOPLIST_FILE" = "YES";
+				"TEST_HOST" = "$(BUILT_PRODUCTS_DIR)/NovaPDF.app/Contents/MacOS/NovaPDF";
+				"BUNDLE_LOADER" = "$(TEST_HOST)";
+			};
+		};
+		"C004641D3561F4514A5A607B" = {
+			"isa" = "XCConfigurationList";
+			"buildConfigurations" = ("0F3D67935A4F199E058A017A", "20B70E15FDC36C625E57F658");
+			"defaultConfigurationName" = "Release";
+			"defaultConfigurationIsVisible" = "0";
+		};
+		"5C5CB68D5AD23EDA6177F681" = {
+			"isa" = "PBXFileSystemSynchronizedRootGroup";
+			"path" = "NovaPDF";
+			"sourceTree" = "<group>";
+		};
+		"4C050588935318A563173313" = {
+			"isa" = "PBXFileReference";
+			"explicitFileType" = "wrapper.application";
+			"path" = "NovaPDF.app";
+			"sourceTree" = "BUILT_PRODUCTS_DIR";
+		};
+		"971ED9D05B25DB6C4D7680D4" = {
+			"isa" = "PBXSourcesBuildPhase";
+			"buildActionMask" = "2147483647";
+			"files" = ();
+			"runOnlyForDeploymentPostprocessing" = "0";
+		};
+		"78AE8C6BEB2A40A6D824CCEE" = {
+			"isa" = "PBXFrameworksBuildPhase";
+			"buildActionMask" = "2147483647";
+			"files" = ();
+			"runOnlyForDeploymentPostprocessing" = "0";
+		};
+		"364863F9F2E558B0F50473FC" = {
+			"isa" = "PBXResourcesBuildPhase";
+			"buildActionMask" = "2147483647";
+			"files" = ();
+			"runOnlyForDeploymentPostprocessing" = "0";
+		};
+		"7D1043473D55BFA90E8530D3" = {
+			"isa" = "PBXNativeTarget";
+			"buildConfigurationList" = "3ADB3100893F0122E432328D";
+			"buildPhases" = ("971ED9D05B25DB6C4D7680D4", "78AE8C6BEB2A40A6D824CCEE", "364863F9F2E558B0F50473FC");
+			"buildRules" = ();
+			"dependencies" = ();
+			"fileSystemSynchronizedGroups" = ("5C5CB68D5AD23EDA6177F681");
+			"name" = "NovaPDF";
+			"productName" = "NovaPDF";
+			"productReference" = "4C050588935318A563173313";
+			"productType" = "com.apple.product-type.application";
+		};
+		"3171EDEDEAC238B64C83C775" = {
+			"isa" = "PBXFileSystemSynchronizedRootGroup";
+			"path" = "NovaPDFTests";
+			"sourceTree" = "<group>";
+		};
+		"6A64D0CB1A56492FD8682AF9" = {
+			"isa" = "PBXFileReference";
+			"explicitFileType" = "wrapper.cfbundle";
+			"path" = "NovaPDFTests.xctest";
+			"sourceTree" = "BUILT_PRODUCTS_DIR";
+		};
+		"87578F7D47DE44A504256C73" = {
+			"isa" = "PBXSourcesBuildPhase";
+			"buildActionMask" = "2147483647";
+			"files" = ();
+			"runOnlyForDeploymentPostprocessing" = "0";
+		};
+		"32BD75FE04B3CDF992A510FD" = {
+			"isa" = "PBXFrameworksBuildPhase";
+			"buildActionMask" = "2147483647";
+			"files" = ();
+			"runOnlyForDeploymentPostprocessing" = "0";
+		};
+		"1544DFBBD36E4A0D68754A27" = {
+			"isa" = "PBXResourcesBuildPhase";
+			"buildActionMask" = "2147483647";
+			"files" = ();
+			"runOnlyForDeploymentPostprocessing" = "0";
+		};
+		"D799BAE6088A90139B415FCC" = {
+			"isa" = "PBXContainerItemProxy";
+			"containerPortal" = "98F54143AB4E86B28C3AFEE0";
+			"proxyType" = "1";
+			"remoteGlobalIDString" = "7D1043473D55BFA90E8530D3";
+			"remoteInfo" = "NovaPDF";
+		};
+		"DE58E2B17C19600779694943" = {
+			"isa" = "PBXTargetDependency";
+			"target" = "7D1043473D55BFA90E8530D3";
+			"targetProxy" = "D799BAE6088A90139B415FCC";
+		};
+		"04D13FD0AA6F0197CF2C9990" = {
+			"isa" = "PBXNativeTarget";
+			"buildConfigurationList" = "C004641D3561F4514A5A607B";
+			"buildPhases" = ("87578F7D47DE44A504256C73", "32BD75FE04B3CDF992A510FD", "1544DFBBD36E4A0D68754A27");
+			"buildRules" = ();
+			"dependencies" = ("DE58E2B17C19600779694943");
+			"fileSystemSynchronizedGroups" = ("3171EDEDEAC238B64C83C775");
+			"name" = "NovaPDFTests";
+			"productName" = "NovaPDFTests";
+			"productReference" = "6A64D0CB1A56492FD8682AF9";
+			"productType" = "com.apple.product-type.bundle.unit-test";
+		};
+		"7B594B6DB375E1BF3F23CDD6" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "text.plist.xml";
+			"path" = "Info.plist";
+			"sourceTree" = "<group>";
+		};
+		"649646FF559975B3CA7E9A17" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "text.plist.entitlements";
+			"path" = "NovaPDF.entitlements";
+			"sourceTree" = "<group>";
+		};
+		"FBDC4F23F93125BBEEAE800C" = {
+			"isa" = "PBXGroup";
+			"children" = ("4C050588935318A563173313", "6A64D0CB1A56492FD8682AF9");
+			"name" = "Products";
+			"sourceTree" = "<group>";
+		};
+		"B28B7AF69320201D1CF206EB" = {
+			"isa" = "PBXGroup";
+			"children" = ("5C5CB68D5AD23EDA6177F681", "3171EDEDEAC238B64C83C775", "7B594B6DB375E1BF3F23CDD6", "649646FF559975B3CA7E9A17", "FBDC4F23F93125BBEEAE800C");
+			"sourceTree" = "<group>";
+		};
+		"98F54143AB4E86B28C3AFEE0" = {
+			"isa" = "PBXProject";
+			"attributes" = {
+				"BuildIndependentTargetsInParallel" = "YES";
+				"LastSwiftUpdateCheck" = "1620";
+				"LastUpgradeCheck" = "1620";
+			};
+			"buildConfigurationList" = "FBD3510CED826C9DAA696E48";
+			"developmentRegion" = "en";
+			"hasScannedForEncodings" = "0";
+			"knownRegions" = ("en", "Base");
+			"mainGroup" = "B28B7AF69320201D1CF206EB";
+			"preferredProjectObjectVersion" = "77";
+			"productRefGroup" = "FBDC4F23F93125BBEEAE800C";
+			"projectDirPath" = "";
+			"projectRoot" = "";
+			"targets" = ("7D1043473D55BFA90E8530D3", "04D13FD0AA6F0197CF2C9990");
+		};
+	};
+	"rootObject" = "98F54143AB4E86B28C3AFEE0";
+}

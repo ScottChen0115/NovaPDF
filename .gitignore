@@ -1,0 +1,10 @@
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+outputs/
+.env
+.env.*
+*.p12
+*.p8
