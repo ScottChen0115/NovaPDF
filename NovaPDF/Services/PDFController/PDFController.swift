@@ -192,8 +192,9 @@ final class PDFController: NSObject {
             reader.refreshAdornments()
         }
         view.window?.makeFirstResponder(view)
+        nonisolated(unsafe) let inverseDelta = delta.inverse
         undo.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.edit(title, delta: delta.inverse, apply: revert, revert: apply) }
+            MainActor.assumeIsolated { target.edit(title, delta: inverseDelta, apply: revert, revert: apply) }
         }
         undo.setActionName(title)
         if opensGroup { undo.endUndoGrouping() }

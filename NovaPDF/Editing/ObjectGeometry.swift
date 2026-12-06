@@ -50,8 +50,7 @@ struct SnapGuide: Sendable, Equatable {
             annotation.endPoint = CGPoint(x: original.endPoint.x * sx, y: original.endPoint.y * sy)
         } else if annotation.type == "Ink" {
             for existing in annotation.paths ?? [] { annotation.remove(existing) }
-            var scale = AffineTransform.identity
-            scale.scale(xBy: sx, yBy: sy)
+            let scale = AffineTransform(scaleByX: sx, byY: sy)
             for path in original.inkPaths {
                 guard let copy = path.copy() as? NSBezierPath else { continue }
                 copy.transform(using: scale)
