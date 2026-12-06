@@ -1,0 +1,196 @@
+import PDFKit
+import SwiftUI
+
+extension ReadingView {
+    fileprivate func paint() {
+        guard let owner else { return }
+        for page in visiblePages {
+            NSColor.black.withAlphaComponent(0.22).setStroke()
+            let edge = NSBezierPath(rect: convert(page.bounds(for: displayBox), from: page))
+            edge.lineWidth = 0.5
+            edge.stroke()
+        }
+        func outline(_ rect: CGRect, _ dashed: Bool = false) {
+            NSColor.systemIndigo.withAlphaComponent(0.82).setStroke()
+            let path = NSBezierPath(rect: rect)
+            path.lineWidth = 1
+            if dashed { path.setLineDash([4, 3], count: 2, phase: 0) }
+            path.stroke()
+        }
+        NSColor.systemRed.withAlphaComponent(0.22).setFill()
+        for item in pendingErase {
+            if let page = item.page { convert(item.bounds, from: page).fill() }
+        }
+        if let (page, rect) = hover, owner.tool == .original, owner.inline == nil {
+            outline(convert(rect, from: page), true)
+        }
+        if let selected = owner.selected, let page = selected.page, owner.inline == nil {
+            if let group = selected.userName, group.hasPrefix("NovaPDF.group.") {
+                for visible in visiblePages {
+                    for segment in visible.annotations where segment.userName == group {
+                        outline(convert(segment.bounds, from: visible))
+                    }
+                }
+            } else {
+                outline(convert(selected.bounds, from: page))
+            }
+            if selected.type == "Stamp" {
+                for handle in handles(selected.bounds) {
+                    let p = convert(handle, from: page)
+                    let r = CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)
+                    NSColor.white.setFill()
+                    NSBezierPath(rect: r).fill()
+                    outline(r)
+                }
+            }
+        }
+        if let g = gesture, let end = g.points.last {
+            if g.tool == .rectangle || g.tool == .mask { outline(convert(span(g.start, end), from: g.page), true) }
+            if g.tool == .pen {
+                let path = NSBezierPath()
+                path.move(to: convert(g.start, from: g.page))
+                for p in g.points.dropFirst() { path.line(to: convert(p, from: g.page)) }
+                owner.ink.color.setStroke()
+                path.lineWidth = 2 * scaleFactor
+                path.stroke()
+            }
+        }
+    }
+    func startInline(_ draft: InlineDraft, format: TextFormat) {
+        guard let owner, owner.document.allowsCommenting else { return }
+        owner.inline = draft
+        owner.format = format
+        let input = InlineField(string: draft.text)
+        input.reader = self
+        input.isBordered = false
+        input.focusRingType = .none
+        input.drawsBackground = true
+        input.backgroundColor = draft.paper ?? .textBackgroundColor
+        input.target = self
+        input.action = #selector(finishInline)
+        field = input
+        addSubview(input, positioned: .above, relativeTo: nil)
+        updateInlineFont()
+        refreshAdornments()
+        window?.makeFirstResponder(input)
+        input.selectText(nil)
+    }
+    func updateInlineFont() {
+        guard let style = owner?.format else { return }
+        field?.font = NSFontManager.shared.convert(style.font, toSize: style.size * scaleFactor)
+        field?.textColor = style.color
+        if let editor = field?.currentEditor() as? NSTextView {
+            editor.font = field?.font
+            editor.textColor = style.color
+        }
+        positionField()
+    }
+    func positionField() {
+        guard let field, let draft = owner?.inline else { return }
+        var rect = convert(draft.bounds, from: draft.page)
+        rect.size.width = max(rect.width, min(200, bounds.maxX - rect.minX))
+        rect.size.height = max(rect.height, field.fittingSize.height)
+        field.frame = rect
+    }
+    @objc func finishInline() {
+        guard let field, let owner else { return }
+        let value = field.stringValue
+        self.field = nil
+        field.removeFromSuperview()
+        owner.attempt { try owner.commitInline(value) }
+        owner.inline = nil
+        owner.tool = .pointer
+        refreshAdornments()
+    }
+    func cancelInline() {
+        field?.removeFromSuperview()
+        field = nil
+        owner?.inline = nil
+        refreshAdornments()
+    }
+    func context(_ event: NSEvent, item: PDFAnnotation?, owner: PDFController) -> Bool {
+        let menu = NSMenu()
+        menuActions = []
+        func add(_ title: String, to parent: NSMenu, _ action: @escaping () -> Void) {
+            let entry = NSMenuItem(title: title, action: #selector(invokeMenu(_:)), keyEquivalent: "")
+            entry.tag = menuActions.count
+            entry.target = self
+            menuActions.append(action)
+            parent.addItem(entry)
+        }
+        func colors(_ title: String, _ perform: @escaping (Ink) -> Void) {
+            let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for ink in Ink.allCases { add(ink.title, to: sub) { perform(ink) } }
+            root.submenu = sub
+            menu.addItem(root)
+        }
+        if let item {
+            owner.select(item)
+            if item.isMarkup { colors("更改颜色") { ink in owner.attempt { try owner.recolor(item, ink: ink) } } }
+            add("编辑批注", to: menu) { owner.openComment(item) }
+            add("删除此批注", to: menu) { owner.attempt { try owner.delete(item) } }
+        } else if let s = currentSelection, let text = s.string, !text.isEmpty {
+            func mark(_ type: PDFAnnotationSubtype, _ ink: Ink) {
+                owner.attempt { _ = try owner.mark(s, type: type, color: ink) }
+            }
+            colors("高亮选中文字") { mark(.highlight, $0) }
+            add("下划线", to: menu) { mark(.underline, owner.ink) }
+            add("删除线", to: menu) { mark(.strikeOut, owner.ink) }
+            if owner.document.allowsCopying {
+                add("复制", to: menu) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                for task in ["解释", "翻译", "润色"] {
+                    add("让 DeepSeek \(task)此段", to: menu) { owner.askAgent?("请\(task)以下选段：\n" + text) }
+                }
+            }
+        } else {
+            return false
+        }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        menuActions = []
+        return true
+    }
+    @objc private func invokeMenu(_ sender: NSMenuItem) {
+        if menuActions.indices.contains(sender.tag) { menuActions[sender.tag]() }
+    }
+}
+private final class InlineField: NSTextField {
+    weak var reader: ReadingView?
+    override func cancelOperation(_ sender: Any?) { reader?.cancelInline() }
+}
+final class PageAdornments: NSView {
+    weak var reader: ReadingView?
+    override var isFlipped: Bool { reader?.isFlipped ?? false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) { reader?.paint() }
+}
+extension PDFController {
+    func openComment(_ item: PDFAnnotation) {
+        guard let page = item.page else { return }
+        draft = NoteDraft(page: page, point: item.bounds.origin, type: .text, existing: item)
+    }
+}
+struct AnnotationBar: View {
+    let pdf: PDFController
+    let item: PDFAnnotation
+    var body: some View {
+        HStack(spacing: 7) {
+            if item.isMarkup {
+                ForEach(Ink.allCases, id: \.self) { ink in
+                    Button {
+                        pdf.attempt { try pdf.recolor(item, ink: ink) }
+                    } label: {
+                        Circle().fill(Color(nsColor: ink.color)).frame(width: 14, height: 14)
+                    }.buttonStyle(.plain).help(ink.title)
+                }
+                Divider().frame(height: 16)
+            }
+            IconButton("square.and.pencil", "编辑备注") { pdf.openComment(item) }
+            IconButton("trash", "删除") { pdf.attempt { try pdf.delete(item) } }
+        }.padding(6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(.primary.opacity(0.12))).fixedSize()
+    }
+}

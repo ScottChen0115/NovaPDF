@@ -9,6 +9,7 @@ extension PDFController {
         session.annotations.members(of: item, in: document)
     }
     func select(_ item: PDFAnnotation?) {
+        if item?.userName?.hasPrefix("NovaPDF.group.") == true { prepareAnnotationIndex() }
         selected = item
         if let item, item.type == "FreeText" {
             format = TextFormat(font: item.font, color: item.fontColor, height: item.bounds.height)

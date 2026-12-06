@@ -65,7 +65,7 @@ extension PDFController {
         guard let paper = draft.paper else { return [(draft.page, text)] }
         let mask = rectangle(draft.bounds.insetBy(dx: -0.6, dy: -0.6), fill: paper, stroke: .clear)
         mask.tag("mask")
-        let id = "NovaPDF.group." + UUID().uuidString
+        let id = session.annotations.makeGroupID()
         mask.userName = id
         text.userName = id
         return [(draft.page, mask), (draft.page, text)]
@@ -259,16 +259,20 @@ extension PDFController {
             of: "{total}", with: String(document.pageCount))
     }
     func refreshFolios() {
-        for i in 0..<document.pageCount {
-            for a in document.page(at: i)?.annotations ?? [] where a.novaRole == "folio" {
-                if let template = a.value(forAnnotationKey: .init(rawValue: "/NovaTemplate")) as? String {
-                    let value = folio(template, i + 1)
-                    if a.contents != value, let page = a.page {
-                        a.contents = value
-                        session.invalidate([page])
-                    }
+        var changed = Set<PDFPage>()
+        for (page, items) in session.annotations.folios {
+            guard let n = number(of: page) else { continue }
+            var dirty = false
+            for item in items {
+                guard let template = item.value(forAnnotationKey: .init(rawValue: "/NovaTemplate")) as? String else { continue }
+                let value = folio(template, n)
+                if item.contents != value {
+                    item.contents = value
+                    dirty = true
                 }
             }
+            if dirty { changed.insert(page) }
         }
+        session.invalidate(changed)
     }
 }

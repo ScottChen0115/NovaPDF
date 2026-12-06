@@ -1,0 +1,105 @@
+import PDFKit
+import XCTest
+@testable import NovaPDF
+
+final class GeometryTests: XCTestCase {
+    private let crop = CGRect(x: -30, y: 40, width: 700, height: 520)
+    private let marker = CGRect(x: 80, y: 170, width: 16, height: 16)
+
+    @MainActor private func fixture() throws -> PDFDocument {
+        let output = NSMutableData()
+        var media = CGRect(x: -80, y: -40, width: 850, height: 720)
+        let context = try XCTUnwrap(CGContext(consumer: XCTUnwrap(CGDataConsumer(data: output)), mediaBox: &media, nil))
+        var box = crop
+        let bytes = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
+        for _ in 0..<4 {
+            context.beginPDFPage([kCGPDFContextCropBox: bytes] as CFDictionary)
+            context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(marker)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        let document = try XCTUnwrap(PDFDocument(data: output as Data))
+        for i in 0..<4 { document.page(at: i)?.rotation = i * 90 }
+        return try XCTUnwrap(PDFDocument(data: XCTUnwrap(document.dataRepresentation())))
+    }
+
+    @MainActor func testFourRotationsAgainstQuartzAndRenderedLandmark() throws {
+        let document = try fixture()
+        for index in 0..<4 {
+            let page = try XCTUnwrap(document.page(at: index))
+            let source = try XCTUnwrap(page.pageRef)
+            XCTAssertEqual(source.rotationAngle, Int32(index * 90))
+            let engine = try PageGeometryEngine(page)
+            XCTAssertEqual(engine.crop, crop)
+            let size = engine.displayedSize
+            let reference = source.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size),
+                                                       rotate: 0, preserveAspectRatio: true)
+            for i in 0...10 {
+                for j in 0...10 {
+                    let x = Double(i) / 10, y = Double(j) / 10
+                    let pagePoint = try engine.point(x: x, y: y)
+                    let pixel = pagePoint.applying(reference)
+                    XCTAssertEqual(pixel.x, x * size.width, accuracy: 1e-6)
+                    XCTAssertEqual(pixel.y, (1 - y) * size.height, accuracy: 1e-6)
+                }
+            }
+            let point = CGPoint(x: marker.midX, y: marker.midY).applying(engine.pageToVisual)
+            let image = try PageRendering.image(page, scale: 1)
+            let sample = CGRect(x: floor(point.x * size.width), y: floor(point.y * size.height), width: 1, height: 1)
+            let slice = try XCTUnwrap(image.cropping(to: sample))
+            let ctx = try PageRendering.context(width: 1, height: 1)
+            ctx.draw(slice, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let rgb = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            XCTAssertGreaterThan(rgb[0], 220)
+            XCTAssertGreaterThan(Int(rgb[0]) - Int(rgb[1]), 150, "Marker missing at rotation \(page.rotation)")
+        }
+    }
+
+    @MainActor func testPDFViewHitAndRoundTripInContinuousAndTwoUp() throws {
+        let document = try fixture()
+        let view = PDFView()
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 650),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = view
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        view.document = document
+        view.displayBox = .cropBox
+        view.autoScales = false
+        for mode in [PDFDisplayMode.singlePageContinuous, .twoUpContinuous] {
+            view.displayMode = mode
+            for scale in [0.45, 0.7] {
+                view.scaleFactor = scale
+                for index in 0..<4 {
+                    let page = try XCTUnwrap(document.page(at: index))
+                    view.go(to: page)
+                    view.layoutDocumentView()
+                    let engine = try PageGeometryEngine(page)
+                    let p = try engine.point(x: 0.43, y: 0.52)
+                    let position = view.convert(p, from: page)
+                    XCTAssertTrue(view.page(for: position, nearest: false) === page)
+                    let result = view.convert(position, to: page).applying(engine.pageToVisual)
+                    XCTAssertEqual(result.x, 0.43, accuracy: 1e-6)
+                    XCTAssertEqual(result.y, 0.52, accuracy: 1e-6)
+                }
+            }
+        }
+    }
+}
+
+extension GeometryTests {
+    @MainActor func testAgentCoordinatesPreserveLegacyNotesAndSupportRotatedCrop() async throws {
+        let pdf = PDFController(document: try fixture(), name: "坐标", undo: UndoManager())
+        let executor = PDFToolExecutor(pdf: pdf, confirm: { _ in false })
+        for (space, expected) in [("", CGPoint(x: 90, y: 176)),
+                                  (",\"coordinate_space\":\"visual_crop\"", CGPoint(x: 180, y: 144))] {
+            let json = "{\"page_number\":2,\"x_ratio\":0.2,\"y_ratio\":0.3,\"note_text\":\"锚点\"\(space)}"
+            let call = ToolCall(id: UUID().uuidString, function: FunctionCall(name: "add_page_note", arguments: json))
+            let result = try await executor.execute(call)
+            let note = try XCTUnwrap(result.pill.annotation)
+            XCTAssertEqual(note.bounds.minX, expected.x, accuracy: 1e-6)
+            XCTAssertEqual(note.bounds.minY, expected.y, accuracy: 1e-6)
+        }
+    }
+}

@@ -31,8 +31,11 @@ extension PDFController {
         }
     }
     func changeOrder(from before: [PDFPage], to after: [PDFPage], title: String) {
-        session.willChangeOrder(before)
-        edit(title, pages: []) { [weak self] in self?.installOrder(after) } revert: { [weak self] in self?.installOrder(before) }
+        edit(title, delta: .order(before: before, after: after)) { [weak self] in
+            self?.installOrder(after)
+        } revert: { [weak self] in
+            self?.installOrder(before)
+        }
     }
     private func installOrder(_ pages: [PDFPage]) {
         let previous = view.currentPage
@@ -49,11 +52,6 @@ extension PDFController {
         view.layoutDocumentView()
         if let previous, number(of: previous) != nil { jump(previous) }
         else if let page = document.page(at: min(max(0, position - 1), pages.count - 1)) { jump(page) }
-        session.orderRevision += 1
-        session.annotations.resetOrder()
-        refreshFolios()
-        refreshOutline()
-        refreshSearch()
     }
     func insertBlank() {
         attempt {

@@ -1,7 +1,55 @@
-# Phase 1 implementation status
+# Phase 1 文档与性能底座验收
 
-This branch contains work in progress toward the Phase 1 document and performance foundation. It is not a completed or release-ready Phase 1.
+2026-12-06 · NovaPDF 2.1.0 预览（构建 7）。本阶段覆盖文档读写、页坐标、批注索引、缩略图、全文搜索与画布输入。稳定版 2.0.4 对照提交为 `e7b2829`。
 
-The current changes introduce URL-backed document snapshots, page geometry, page-scoped revisions, background thumbnail and text workers, an annotation registry, and revised canvas event handling. The existing 30 tests and macOS build pass.
+## 已接入编辑器的改动
 
-The planned Phase 1 acceptance suite, real-window interaction verification, large-document performance benchmarks, and compatibility checks remain outstanding. The implementation requires review and further regression testing before merging into the stable main branch.
+- 打开本地 PDF 时，编辑窗口取得不可变文件快照。APFS 支持时克隆文件，其他卷复制到私有临时目录。UI 和后台任务各自打开文档，外部替换原文件后仍能读取同一代内容。解锁后的单页预览在内存中传递。保存先写同卷临时文件，复查页数和加密状态，再替换目标。
+- 页面有独立身份和版本。编辑、撤销、重做通过同一个 `DocumentDelta` 更新页内容或页序。重排保留页面身份，动态页脚按受影响页更新。两名后台 worker 合并同页同版本的预览请求，优先处理可见页。滚动停顿后沿当前方向预取至多两屏，最多 16 页。内存压力升高时收缩到一名 worker，缓存预算由 64 MiB 降到 16 MiB。
+- 批注列表读取按页摘要。普通文件可以先在独立 Quartz 读取器建组名与页码索引。新建组直接登记。冷载入旧组时，如果索引尚未就绪，会在提交操作时补齐成员。橡皮擦拖动只标记命中项，松手后统一删除，Esc 或窗口失焦会取消。
+- 普通指针保留 PDFKit 的链接和表单命中路径。点按已有高亮会选中整组，按下后移动超过 3 点则转为文字选择。画布行探测使用视图自己的跟踪区域。文件菜单提供独立的「以兼容阅读模式打开…」窗口。
+- 新视觉坐标使用旋转后可见裁剪框的左上角。旧 AI 便签调用继续按原约定解释媒体框比例。后台全文搜索分批释放 PDFKit 已解码的文字，命中后才在编辑窗口创建选择对象。
+
+## 功能与构建检查
+
+指定的 macOS Debug 构建和通用 Release 构建均通过，编译日志无警告。完整宿主测试 48 项通过，包含原有 30 项。Release 可执行文件同时含 arm64 与 x86_64，最低系统为 macOS 14.0。已核对严格代码签名、三项沙盒权限和 PDF Editor 类型关联。
+
+| 测试入口 | 验证内容 |
+|---|---|
+| GeometryTests | 含负原点和真实 CropBox 的四旋转 PDF，对照 Quartz 检查 484 个坐标点。另以颜色地标取样验证裁片，并在两种连续布局、两个缩放级别核对 PDFView 命中与往返。AI 便签工具覆盖新旧两种坐标。 |
+| DocumentIOTests、DocumentWindowTests | 未命名文档、旧 Data 入口、URL 快照、错误密码、解锁预览、加密另存、外部替换、损坏输入及保存失败。通过 NSDocument 的另存与还原验证实际窗口内容和撤销栈。兼容阅读窗口使用独立文档。 |
+| RegistryTests、CanvasPointerTests | 重开跨页组，拖动中保持文档不变，Esc 取消，单笔擦除、一次撤销和重做。真实窗口收取鼠标序列，分别验证点选高亮、跨高亮选字，以及链接与表单的原生命中目标。 |
+| RenderBudgetTests | 对 1,500 个页面逐个核对身份与版本。修改第 750 页后，首页和末页复用原缓存，修改页生成不同像素。覆盖取消、重复订阅、页面删除、重排、窗口关闭，以及针对末页的完整搜索。 |
+
+## 本机性能
+
+测试环境为 Apple M5、24 GiB、macOS 27.0.1、Xcode 27.2。两版使用同一份确定性双栏 PDF，共 1,500 页、4,068,425 字节，SHA-256 为 `46aa8fc72e4b1b8db6fa486120b40354df07c658c5b7ff6edd9cd1aa3accec9c`。
+
+| 指标 | 2.0.4 | Phase 1 |
+|---|---:|---:|
+| 首次打开，中位数 / 样本 p95 | 0.270 / 0.273 秒 | 0.268 / 0.273 秒 |
+| 进程内重开，中位数 / 样本 p95 | 0.255 / 0.257 秒 | 0.256 / 0.259 秒 |
+| 首次打开的进程峰值内存增量范围 | 121.7–150.9 MiB | 141.9–146.8 MiB |
+| 60 Hz 回调内工作耗时 p95，中位数 / 最慢一轮 | 1.47 / 1.83 毫秒 | 1.39 / 1.65 毫秒 |
+| 60 Hz 错过的刷新时隙，五轮范围 | 0.00%–1.10% | 0.00%–0.00% |
+| 120 Hz 回调内工作耗时 p95，中位数 / 最慢一轮 | 0.76 / 0.86 毫秒 | 0.80 / 0.90 毫秒 |
+| 120 Hz 错过的刷新时隙，五轮范围 | 0.00%–0.28% | 0.00%–2.97% |
+
+另起五次宿主搜索位于第 1,500 页的文字，均定位到两处原文。耗时中位数 1.986 秒，范围 1.983–2.085 秒，搜索期间峰值内存增量 134.6–154.6 MiB。
+
+初次每组仅取 90 个回调时，一轮 120 Hz 测到 9.18% 时隙缺失。上表复测将两档刷新率统一为三秒滚动距离，分别采至少 180 和 360 个回调。当前证据仍不足以承诺持续滚动丢帧低于 2%。
+
+首屏从创建文档计至窗口布局完成且 PDFKit 报告首个可见页。每版五次分别重启测试宿主，每个进程再重开同一个文件一次。系统磁盘缓存持续启用。按屏幕刷新节奏使用 CADisplayLink 驱动滚动，通过页面中心点校验确实滚到了后续页面。回调内耗时包括滚动和同步显示。错过的刷新时隙按相邻回调间隔估算，实际合成器丢帧需另测。RSS 为测试进程高水位增量，包含系统框架。
+
+本轮覆盖本机双栏文字样本。macOS 14 与 Intel 实机运行、重型扫描件、大幅矢量图，以及持续滚动时的合成器丢帧率仍待专项验证。页级缩略图与关键词搜索均可离线使用。
+
+## 复测
+
+```sh
+xcodebuild -scheme NovaPDF -destination 'platform=macOS' build
+xcodebuild -scheme NovaPDF -destination 'platform=macOS' test
+xcodebuild -scheme NovaPDF -destination 'platform=macOS' \
+  -parallel-testing-enabled NO -test-iterations 5 -test-repetition-relaunch-enabled YES \
+  -only-testing:NovaPDFTests/DocumentWindowTests/testFirstWindowFor1500PageDocument \
+  -only-testing:NovaPDFTests/ScrollPerformanceTests test
+```

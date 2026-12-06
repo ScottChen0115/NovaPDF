@@ -29,7 +29,9 @@ final class PDFController: NSObject {
     var matchIndex = 0
     var outline: [OutlineEntry]
     var placement: PDFAnnotationSubtype?
-    var tool = CanvasTool.pointer
+    var tool = CanvasTool.pointer {
+        didSet { if tool == .eraser, oldValue != tool { prepareAnnotationIndex() } }
+    }
     var selected: PDFAnnotation?
     var sheet: EditorSheet?
     var format = TextFormat()
@@ -41,7 +43,7 @@ final class PDFController: NSObject {
     @ObservationIgnored var saveFile: (() -> Void)?
     @ObservationIgnored var sourceURL: (() -> URL?)?
     var draft: NoteDraft?
-    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored var searchTask: Task<Void, Never>?
     @ObservationIgnored var exportTask: Task<Void, Never>?
     @ObservationIgnored var focusSearch: (() -> Void)?
 
@@ -73,7 +75,7 @@ final class PDFController: NSObject {
     }
 
     @objc private func syncUndo() { canUndo = undo.canUndo; canRedo = undo.canRedo }
-    var count: Int { _ = revision; return document.pageCount }
+    var count: Int { _ = session.orderRevision; _ = isLocked; return document.pageCount }
     var selectedNumbers: [Int] { chosen.isEmpty ? [pageNumber] : chosen.sorted() }
     @objc private func syncView() {
         if let page = view.currentPage, let number = number(of: page) { pageNumber = number }
@@ -103,7 +105,13 @@ final class PDFController: NSObject {
     func refreshOutline() {
         outline = document.outlineRoot.map { OutlineEntry(node: $0).children ?? [] } ?? []
     }
+    func prepareAnnotationIndex() {
+        guard !document.isEncrypted, session.lease != nil else { return }
+        Task { [session] in await session.annotations.prepare(session.lease) }
+    }
     func closeSession() {
+        session.annotations.discardSourceIndex()
+        session.previews.close()
         searchTask?.cancel()
         cancelExport()
         view.cancelInline()
@@ -166,20 +174,40 @@ final class PDFController: NSObject {
     // Register the reciprocal edit even during undo, so AppKit also builds the redo stack.
     func edit(_ title: String, pages: [PDFPage], apply: @escaping @MainActor () -> Void,
               revert: @escaping @MainActor () -> Void) {
+        edit(title, delta: .content(Set(pages)), apply: apply, revert: revert)
+    }
+
+    func edit(_ title: String, delta: DocumentDelta, apply: @escaping @MainActor () -> Void,
+              revert: @escaping @MainActor () -> Void) {
+        let interval = documentSignposts.beginInterval("Edit transaction")
+        defer { documentSignposts.endInterval("Edit transaction", interval) }
         let opensGroup = undo.groupingLevel == 0 && !undo.isUndoing && !undo.isRedoing
         if opensGroup { undo.beginUndoGrouping() }
+        session.prepare(delta)
         apply()
+        session.commit(delta)
         view.window?.makeFirstResponder(view)
         undo.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.edit(title, pages: pages, apply: revert, revert: apply) }
+            MainActor.assumeIsolated { target.edit(title, delta: delta.inverse, apply: revert, revert: apply) }
         }
         undo.setActionName(title)
         if opensGroup { undo.endUndoGrouping() }
-        session.invalidate(pages)
         revision += 1
         syncUndo()
         view.refreshAdornments()
-        view.documentView?.needsDisplay = true
+        switch delta {
+        case .order:
+            refreshFolios()
+            refreshOutline()
+            refreshSearch()
+        case let .content(pages):
+            guard let content = view.documentView else { syncView(); return }
+            let visible = Set(view.visiblePages)
+            for page in pages.intersection(visible) {
+                let rect = view.convert(page.bounds(for: view.displayBox), from: page)
+                content.setNeedsDisplay(content.convert(rect, from: view))
+            }
+        }
         syncView()
     }
 
@@ -187,7 +215,7 @@ final class PDFController: NSObject {
     func mark(_ selection: PDFSelection?, type: PDFAnnotationSubtype, color: Ink, comment: String = "") throws -> [PDFAnnotation] {
         guard document.allowsCommenting else { throw WorkspaceError("此文档限制批注。") }
         guard let selection else { throw WorkspaceError("请先选中页面上的文字。") }
-        let group = "NovaPDF.group." + UUID().uuidString
+        let group = session.annotations.makeGroupID()
         var changes: [(PDFPage, PDFAnnotation)] = []
         for line in selection.selectionsByLine() {
             for page in line.pages {
@@ -269,56 +297,7 @@ final class PDFController: NSObject {
         return result
     }
 
-    private func search() {
-        searchTask?.cancel()
-        matches = []
-        matchIndex = 0
-        view.highlightedSelections = []
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return }
-        searchTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard let self, !Task.isCancelled else { return }
-            var results: [PDFSelection] = []
-            for index in 0..<document.pageCount {
-                guard !Task.isCancelled else { return }
-                if let page = document.page(at: index), let source = session.source(for: page) {
-                    let ranges = await session.searchWorker.search(needle, in: source)
-                    guard !Task.isCancelled else { return }
-                    for range in ranges {
-                        if let selection = page.selection(for: range) {
-                            selection.color = NSColor.systemYellow.withAlphaComponent(0.55)
-                            results.append(selection)
-                        }
-                    }
-                }
-                await Task.yield()
-            }
-            guard !Task.isCancelled else { return }
-            matches = results
-            view.highlightedSelections = results
-            if let first = results.first { view.go(to: first) }
-        }
-    }
-    nonisolated static func ranges(of query: String, in text: String) -> [NSRange] {
-        let string = text as NSString
-        guard !query.isEmpty else { return [] }
-        var cursor = 0
-        var result: [NSRange] = []
-        while cursor < string.length {
-            let found = string.range(of: query, options: .caseInsensitive, range: NSRange(location: cursor, length: string.length - cursor))
-            guard found.location != NSNotFound, found.length > 0 else { break }
-            result.append(found)
-            cursor = NSMaxRange(found)
-        }
-        return result
-    }
-    func nextMatch(_ direction: Int) {
-        guard !matches.isEmpty else { return }
-        matchIndex = (matchIndex + direction + matches.count) % matches.count
-        view.go(to: matches[matchIndex])
-    }
-    func refreshSearch() { if !query.isEmpty { search() } }
+
 }
 
 struct NoteDraft: Identifiable {

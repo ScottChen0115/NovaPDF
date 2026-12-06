@@ -33,30 +33,144 @@ actor PageWorker {
         }
     }
 
+    private var filePagesSearched = 0
+
     func search(_ needle: String, in source: PageSource) -> [NSRange] {
-        guard !Task.isCancelled, let (doc, index) = page(source), let page = doc.page(at: index) else { return [] }
-        return PDFController.ranges(of: needle, in: page.string ?? "")
+        if case .file = source {
+            // PDFKit retains decoded page text with the document. Reopen the
+            // immutable generation periodically to bound a long search's footprint.
+            if filePagesSearched >= 48 {
+                openLease = nil
+                document = nil
+                filePagesSearched = 0
+            }
+            filePagesSearched += 1
+        }
+        return autoreleasepool {
+            guard !Task.isCancelled, let (doc, index) = page(source), let page = doc.page(at: index) else { return [] }
+            return PDFController.ranges(of: needle, in: page.string ?? "")
+        }
     }
 }
 
 @MainActor final class ThumbnailPool {
-    private let workers = [PageWorker(), PageWorker()]
+    private struct Key: Hashable {
+        let id: UUID
+        let revision: Int
+        var cacheKey: NSString { "\(id)-\(revision)" as NSString }
+    }
+
+    private final class Request {
+        let key: Key
+        let page: PDFPage
+        let session: DocumentSession
+        var prefetch: Bool
+        var waiters = [UUID: CheckedContinuation<NSImage?, Never>]()
+        var task: Task<Void, Never>?
+
+        init(_ key: Key, page: PDFPage, session: DocumentSession, prefetch: Bool) {
+            self.key = key
+            self.page = page
+            self.session = session
+            self.prefetch = prefetch
+        }
+    }
+
+    private var freeWorkers = [PageWorker(), PageWorker()]
+    private var requests = [Key: Request]()
+    private var queue = [Request]()
     private let cache = NSCache<NSString, NSImage>()
 
-    init() { cache.totalCostLimit = 64 * 1024 * 1024 }
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+    private var workerLimit = 2
+    private var closed = false
 
-    func image(for page: PDFPage, session: DocumentSession) async -> NSImage? {
+    init() {
+        cache.totalCostLimit = 64 * 1024 * 1024
+        pressure.setEventHandler { [weak self] in
+            guard let self else { return }
+            let normal = self.pressure.data.contains(.normal)
+            self.workerLimit = normal ? 2 : 1
+            self.cache.totalCostLimit = (normal ? 64 : 16) * 1024 * 1024
+            if !normal { self.cache.removeAllObjects() }
+            self.schedule()
+        }
+        pressure.resume()
+    }
+
+    func close() {
+        closed = true
+        pressure.cancel()
+        for request in requests.values {
+            request.task?.cancel()
+            for waiter in request.waiters.values { waiter.resume(returning: nil) }
+            request.waiters.removeAll()
+        }
+        requests.removeAll()
+        queue.removeAll()
+        cache.removeAllObjects()
+    }
+
+    func image(for page: PDFPage, session: DocumentSession, prefetch: Bool = false) async -> NSImage? {
+        guard !closed, !Task.isCancelled, session.document.index(for: page) < session.document.pageCount else { return nil }
         let record = session.record(for: page)
-        let revision = record.revision
-        let key = "\(record.id)-\(revision)" as NSString
-        if let cached = cache.object(forKey: key) { return cached }
-        guard !Task.isCancelled, let source = session.source(for: page) else { return nil }
-        let worker = workers[record.id.hashValue.isMultiple(of: 2) ? 0 : 1]
-        guard let pixels = await worker.thumbnail(source), !Task.isCancelled,
-              record.revision == revision, session.document.index(for: page) < session.document.pageCount
-        else { return nil }
-        let image = NSImage(cgImage: pixels, size: .zero)
-        cache.setObject(image, forKey: key, cost: pixels.bytesPerRow * pixels.height)
-        return image
+        let key = Key(id: record.id, revision: record.revision)
+        if let image = cache.object(forKey: key.cacheKey) { return image }
+        let waiter = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if let request = requests[key] {
+                    request.waiters[waiter] = continuation
+                    if !prefetch { request.prefetch = false }
+                } else {
+                    let request = Request(key, page: page, session: session, prefetch: prefetch)
+                    request.waiters[waiter] = continuation
+                    requests[key] = request
+                    queue.append(request)
+                }
+                schedule()
+            }
+        } onCancel: {
+            Task { @MainActor in self.cancel(key, waiter: waiter) }
+        }
+    }
+
+    private func cancel(_ key: Key, waiter: UUID) {
+        guard let request = requests[key], let continuation = request.waiters.removeValue(forKey: waiter) else { return }
+        continuation.resume(returning: nil)
+        guard request.waiters.isEmpty else { return }
+        requests[key] = nil
+        queue.removeAll { $0 === request }
+        request.task?.cancel()
+    }
+
+    private func schedule() {
+        while !queue.isEmpty, 2 - freeWorkers.count < workerLimit, let worker = freeWorkers.popLast() {
+            let request = queue.remove(at: queue.firstIndex { !$0.prefetch } ?? 0)
+            request.task = Task {
+                var image: NSImage?
+                // Capture edited pages only once a worker is free. Scrolling away
+                // before a slot opens costs no PDF serialization or bitmap allocation.
+                if !Task.isCancelled, isCurrent(request),
+                   let source = request.session.source(for: request.page),
+                   let pixels = await worker.thumbnail(source), !Task.isCancelled, isCurrent(request) {
+                    let rendered = NSImage(cgImage: pixels, size: .zero)
+                    cache.setObject(rendered, forKey: request.key.cacheKey, cost: pixels.bytesPerRow * pixels.height)
+                    image = rendered
+                }
+                if requests[request.key] === request { requests[request.key] = nil }
+                for waiter in request.waiters.values { waiter.resume(returning: image) }
+                request.waiters.removeAll()
+                request.task = nil
+                freeWorkers.append(worker)
+                schedule()
+            }
+        }
+    }
+
+    private func isCurrent(_ request: Request) -> Bool {
+        let doc = request.session.document
+        return doc.index(for: request.page) < doc.pageCount
+            && request.session.record(for: request.page).revision == request.key.revision
     }
 }

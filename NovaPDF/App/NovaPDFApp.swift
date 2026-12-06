@@ -14,6 +14,7 @@ enum NovaPDFApp {
 }
 @MainActor final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private var settings: NSWindow?
+    private let compatibilityReader = CompatibilityReader()
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -57,6 +58,7 @@ enum NovaPDFApp {
         action(app, "退出 NovaPDF", "terminate:", "q")
         let file = menu("文件")
         action(file, "打开文件…", "openDocument:", "o", target: NSDocumentController.shared)
+        action(file, "以兼容阅读模式打开…", "open:", target: compatibilityReader)
         action(file, "打开使用指南", "newDocument:", "n", target: NSDocumentController.shared)
         file.addItem(.separator())
         action(file, "保存", "saveDocument:", "s")

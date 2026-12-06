@@ -1,0 +1,274 @@
+import PDFKit
+
+extension ReadingView {
+    @objc func endErase() {
+        selectionAnchor = nil
+        draggingText = false
+        erasePrevious = nil
+        pendingErase.removeAll()
+        overlay.needsDisplay = true
+    }
+    private func erase(to point: CGPoint, owner: PDFController) {
+        let previous = erasePrevious ?? point
+        let steps = max(1, Int(ceil(hypot(point.x - previous.x, point.y - previous.y) / 3)))
+        for i in 1...steps {
+            let t = CGFloat(i) / CGFloat(steps)
+            let cursor = CGPoint(x: previous.x + (point.x - previous.x) * t, y: previous.y + (point.y - previous.y) * t)
+            if let page = page(for: cursor, nearest: false), let item = hit(page, convert(cursor, to: page)),
+                item.novaRole == nil
+            {
+                if pendingErase.insert(item).inserted {
+                    for member in owner.session.annotations.indexedMembers(of: item) {
+                        pendingErase.insert(member)
+                        if let page = member.page {
+                            overlay.setNeedsDisplay(convert(member.bounds, from: page).insetBy(dx: -2, dy: -2))
+                        }
+                    }
+                }
+            }
+        }
+        erasePrevious = point
+    }
+    func handleCanvasEvent(_ event: NSEvent) -> Bool {
+        guard let owner, let window, event.window === window else { return false }
+        if event.type == .leftMouseDown || event.type == .keyDown {
+            selectionAnchor = nil
+            draggingText = false
+        }
+        if event.type == .keyDown {
+            if erasePrevious != nil { endErase() }
+            guard window.firstResponder === self || (window.firstResponder as? NSView)?.isDescendant(of: self) == true,
+                !(window.firstResponder is NSTextView), field == nil
+            else { return false }
+            if [51, 117].contains(event.keyCode), let item = owner.selected {
+                owner.attempt { try owner.delete(item) }
+                return true
+            }
+            if event.keyCode == 53 {
+                owner.tool = .pointer
+                owner.select(nil)
+                hover = nil
+                return true
+            }
+            return false
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        if let anchor = selectionAnchor, [.leftMouseDragged, .leftMouseUp].contains(event.type) {
+            let start = convert(anchor.point, from: anchor.page)
+            if draggingText || hypot(point.x - start.x, point.y - start.y) >= 3 {
+                draggingText = true
+                if owner.selected != nil { owner.selected = nil; refreshAdornments() }
+                if event.type == .leftMouseDragged, !visibleRect.contains(point) { _ = autoscroll(with: event) }
+                if let end = page(for: point, nearest: true) {
+                    let endPoint = convert(point, to: end)
+                    let selection = end === anchor.page
+                        ? end.selection(from: anchor.point, to: endPoint)
+                        : owner.document.selection(from: anchor.page, at: anchor.point, to: end, at: endPoint)
+                    setCurrentSelection(selection, animate: false)
+                }
+            }
+            if event.type == .leftMouseUp { selectionAnchor = nil; draggingText = false }
+            return true
+        }
+        if erasePrevious != nil {
+            if event.type == .leftMouseDragged || event.type == .leftMouseUp {
+                erase(to: point, owner: owner)
+                if event.type == .leftMouseUp {
+                    // Persisted groups may span pages never shown in this window.
+                    // Complete their lookup once at commit, outside the drag loop.
+                    var visited = Set<String>()
+                    var items = Set<PDFAnnotation>()
+                    for item in pendingErase where item.page != nil {
+                        if let key = item.userName, key.hasPrefix("NovaPDF.group."), !visited.insert(key).inserted { continue }
+                        items.formUnion(owner.group(item))
+                    }
+                    endErase()
+                    if !items.isEmpty { owner.attempt { try owner.exchange(removing: Array(items), adding: [], title: "擦除批注") } }
+                }
+                return true
+            }
+            if event.type == .leftMouseDown { endErase() }
+        }
+        if let g = gesture, [.leftMouseDragged, .leftMouseUp].contains(event.type) {
+            updateGesture(event, point: convert(point, to: g.page), owner: owner)
+            return true
+        }
+        guard bounds.contains(point), !isHiddenOrHasHiddenAncestor else {
+            if hover != nil {
+                hover = nil
+                overlay.needsDisplay = true
+            }
+            return false
+        }
+        if let mini, !mini.isHidden, mini.frame.contains(point) { return false }
+        if let field, field.frame.contains(point) { return false }
+        guard let page = page(for: point, nearest: false) else { return false }
+        let p = convert(point, to: page)
+        if event.type == .mouseMoved {
+            if owner.tool == .original, let line = page.selectionForLine(at: p),
+                line.bounds(for: page).insetBy(dx: -2, dy: -2).contains(p)
+            {
+                setHover((page, line.bounds(for: page)))
+            } else {
+                setHover(nil)
+            }
+            return false
+        }
+        let item = hit(page, p)
+        if event.type == .rightMouseDown { return context(event, item: item, owner: owner) }
+        guard event.type == .leftMouseDown else { return false }
+        if field != nil { finishInline() }
+        if owner.tool == .eraser {
+            guard owner.document.allowsCommenting else { return true }
+            window.makeFirstResponder(self)
+            erase(to: point, owner: owner)
+            return true
+        }
+        if owner.tool == .pointer, owner.document.allowsCommenting, let selected = owner.selected,
+            selected.type == "Stamp", selected.page === page
+        {
+            let threshold = 7 / max(0.1, scaleFactor)
+            if let i = handles(selected.bounds).firstIndex(where: { hypot($0.x - p.x, $0.y - p.y) < threshold }) {
+                gesture = Gesture(
+                    page: page, start: p, points: [p], tool: .pointer, object: selected, original: selected.bounds,
+                    handle: i)
+                return true
+            }
+        }
+        if let item, owner.tool == .pointer || (owner.tool == .original && item.type == "FreeText") {
+            owner.select(item)
+            if item.type == "FreeText", event.clickCount == 2 || owner.tool == .original {
+                startInline(
+                    InlineDraft(
+                        page: page, bounds: item.bounds, text: item.contents ?? "", paper: nil,
+                        existing: item, initialFormat: owner.format),
+                    format: owner.format)
+            } else if item.type == "Stamp", owner.document.allowsCommenting {
+                gesture = Gesture(
+                    page: page, start: p, points: [p], tool: .pointer, object: item, original: item.bounds)
+            } else if owner.tool == .pointer {
+                selectionAnchor = (page, p)
+                draggingText = false
+            }
+            return true
+        }
+        owner.select(nil)
+        switch owner.tool {
+        case .pointer: return false
+        case .note:
+            owner.draft = NoteDraft(page: page, point: p, type: .text)
+            owner.tool = .pointer
+        case .original:
+            if let line = page.selectionForLine(at: p), line.bounds(for: page).insetBy(dx: -2, dy: -2).contains(p) {
+                let (draft, style) = owner.lineDraft(page: page, selection: line)
+                startInline(draft, format: style)
+            }
+        case .text:
+            startInline(
+                .init(
+                    page: page,
+                    bounds: CGRect(
+                        x: p.x, y: p.y - owner.format.size,
+                        width: max(24, min(180, page.bounds(for: .cropBox).maxX - p.x)), height: owner.format.size * 1.5
+                    ), text: "", paper: nil), format: owner.format)
+        default:
+            gesture = Gesture(page: page, start: p, points: [p], tool: owner.tool)
+        }
+        return true
+    }
+    private func updateGesture(_ event: NSEvent, point: CGPoint, owner: PDFController) {
+        guard var g = gesture else { return }
+        let box = g.page.bounds(for: .cropBox)
+        let p = CGPoint(x: max(box.minX, min(point.x, box.maxX)), y: max(box.minY, min(point.y, box.maxY)))
+        g.points.append(p)
+        gesture = g
+        if let object = g.object {
+            var r = g.original
+            if let i = g.handle {
+                var x1 = r.minX
+                var x2 = r.maxX
+                var y1 = r.minY
+                var y2 = r.maxY
+                let isCorner = [0, 2, 4, 6].contains(i)
+                let lockAspect = isCorner && !event.modifierFlags.contains(.shift) && g.original.height > 0
+                if lockAspect {
+                    let ratio = g.original.width / g.original.height
+                    let anchorX = [0, 6].contains(i) ? r.maxX : r.minX
+                    let anchorY = [0, 2].contains(i) ? r.maxY : r.minY
+                    let dx = max(8, abs(p.x - anchorX))
+                    let dy = max(8, abs(p.y - anchorY))
+                    let width: CGFloat
+                    let height: CGFloat
+                    if dx / max(0.01, ratio) >= dy {
+                        width = dx
+                        height = max(8, dx / ratio)
+                    } else {
+                        height = dy
+                        width = max(8, dy * ratio)
+                    }
+                    x1 = [0, 6].contains(i) ? anchorX - width : anchorX
+                    x2 = [0, 6].contains(i) ? anchorX : anchorX + width
+                    y1 = [0, 2].contains(i) ? anchorY - height : anchorY
+                    y2 = [0, 2].contains(i) ? anchorY : anchorY + height
+                } else {
+                    if [0, 6, 7].contains(i) { x1 = min(p.x, x2 - 8) }
+                    if [2, 3, 4].contains(i) { x2 = max(p.x, x1 + 8) }
+                    if [0, 1, 2].contains(i) { y1 = min(p.y, y2 - 8) }
+                    if [4, 5, 6].contains(i) { y2 = max(p.y, y1 + 8) }
+                }
+                r = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
+            } else {
+                r.origin.x = max(box.minX, min(box.maxX - r.width, r.minX + p.x - g.start.x))
+                r.origin.y = max(box.minY, min(box.maxY - r.height, r.minY + p.y - g.start.y))
+            }
+            object.bounds = r
+            refreshAdornments()
+        } else if g.tool.markup != nil {
+            setCurrentSelection(g.page.selection(from: g.start, to: p), animate: false)
+        }
+        overlay.needsDisplay = true
+        guard event.type == .leftMouseUp else { return }
+        gesture = nil
+        owner.attempt {
+            try owner.checkEditing()
+            let r = span(g.start, p)
+            if let object = g.object {
+                let after = object.bounds
+                let before = g.original
+                if before != after {
+                    owner.edit("调整图像", pages: [g.page]) {
+                        object.bounds = after
+                    } revert: {
+                        object.bounds = before
+                    }
+                }
+            } else if let type = g.tool.markup {
+                if let selection = currentSelection { _ = try owner.mark(selection, type: type, color: owner.ink) }
+                owner.tool = .pointer
+            } else if [.mask, .rectangle].contains(g.tool), r.width >= 2, r.height >= 2 {
+                let fill = g.tool == .mask ? PageRendering.paper(on: g.page, near: r) : nil
+                let a = owner.rectangle(r, fill: fill, stroke: fill == nil ? owner.ink.color : .clear)
+                if fill != nil { a.tag("mask") }
+                owner.add([(g.page, a)], title: g.tool == .mask ? "局部擦除" : "矩形框")
+                owner.tool = .pointer
+                owner.select(a)
+            } else if g.tool == .pen, g.points.count > 1 {
+                let path = NSBezierPath()
+                path.move(to: g.start)
+                for pt in g.points.dropFirst() { path.line(to: pt) }
+                let rect = path.bounds.insetBy(dx: -2, dy: -2)
+                path.transform(using: AffineTransform(translationByX: -rect.minX, byY: -rect.minY))
+                let a = PDFAnnotation(bounds: rect, forType: .ink, withProperties: nil)
+                a.color = owner.ink.color.withAlphaComponent(1)
+                let border = PDFBorder()
+                border.lineWidth = 2
+                a.border = border
+                a.add(path)
+                owner.add([(g.page, a)], title: "自由画笔")
+            }
+        }
+    }
+    func span(_ a: CGPoint, _ b: CGPoint) -> CGRect {
+        CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+    }
+}

@@ -3,6 +3,7 @@ import PDFKit
 
 struct SidebarView: View {
     @Bindable var pdf: PDFController
+    @State private var prefetch = ThumbnailPrefetch()
     @State private var dragScope = UUID().uuidString
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -54,6 +55,8 @@ struct SidebarView: View {
                                         .foregroundStyle(selected ? Color.indigo : Color.secondary)
                                 }.frame(maxWidth: .infinity).contentShape(Rectangle())
                             }.buttonStyle(.plain).accessibilityLabel("第 \(n) 页").id(n)
+                                .onAppear { prefetch.update(n, visible: true, session: pdf.session) }
+                                .onDisappear { prefetch.update(n, visible: false, session: pdf.session) }
                             if pdf.mode == .pages {
                                 cell.draggable("\(dragScope)/\(n)").dropDestination(for: String.self) { items, _ in
                                     guard let item = items.first, item.hasPrefix(dragScope + "/"), let from = Int(item.dropFirst(dragScope.count + 1)) else { return false }
@@ -105,6 +108,7 @@ struct SidebarView: View {
             }
         }
         .task(id: pdf.session.orderRevision) {
+            if !pdf.document.isEncrypted { await registry.prepare(pdf.session.lease) }
             while !Task.isCancelled, registry.scanNext(in: pdf.document) { await Task.yield() }
         }
     }
@@ -154,7 +158,9 @@ private struct Thumbnail: View {
         .task(id: Key(page: ObjectIdentifier(page), revision: revision)) {
             image = nil
             let result = await pdf.session.previews.image(for: page, session: pdf.session)
-            if !Task.isCancelled { image = result }
+            guard !Task.isCancelled else { return }
+            image = result
+
         }
     }
 }
