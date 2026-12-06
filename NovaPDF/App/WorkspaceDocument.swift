@@ -29,8 +29,28 @@ final class WorkspaceDocument: NSDocument {
     override func canAsynchronouslyWrite(to url: URL, ofType typeName: String,
                                          for saveOperation: NSDocument.SaveOperationType) -> Bool { false }
 
+    private var coordinatedWrite = false
+
+    override func writeSafely(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType) throws {
+        MainActor.assumeIsolated { coordinatedWrite = true }
+        defer { MainActor.assumeIsolated { coordinatedWrite = false } }
+        try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
+        if [.saveOperation, .saveAsOperation].contains(saveOperation) {
+            MainActor.assumeIsolated { rotateSnapshot(at: url) }
+        }
+    }
+
+    @MainActor private func rotateSnapshot(at url: URL) {
+        guard loaded?.isEncrypted == false, let fresh = try? SnapshotLease(copying: url) else { return }
+        lease = fresh
+        workspace?.pdf.session.rotateSnapshot(fresh)
+    }
+
     override func write(to url: URL, ofType typeName: String) throws {
-        try MainActor.assumeIsolated { try writePDF(to: url) }
+        try MainActor.assumeIsolated {
+            try writePDF(to: url)
+            if !coordinatedWrite { rotateSnapshot(at: url) }
+        }
     }
 
     @MainActor private func writePDF(to url: URL) throws {
@@ -79,6 +99,7 @@ final class WorkspaceDocument: NSDocument {
         let window = WorkspaceWindow(pdf: controller)
         workspace = window
         addWindowController(window)
+        window.window?.representedURL = fileURL
     }
     override var displayName: String! {
         get { fileURL == nil ? "NovaPDF 使用指南" : super.displayName }
@@ -86,7 +107,11 @@ final class WorkspaceDocument: NSDocument {
     }
     override var fileURL: URL? {
         didSet {
-            if let fileURL { Task { @MainActor [weak self] in self?.workspace?.pdf.name = fileURL.lastPathComponent } }
+            let url = fileURL
+            Task { @MainActor [weak self] in
+                self?.workspace?.window?.representedURL = url
+                if let url { self?.workspace?.pdf.name = url.lastPathComponent }
+            }
         }
     }
     override func close() {
@@ -98,19 +123,23 @@ final class WorkspaceDocument: NSDocument {
 
 @MainActor final class WorkspaceWindow: NSWindowController {
     let pdf: PDFController
+    let nativeToolbar: NativeToolbarController
     let agent: AgentSession
     init(pdf: PDFController) {
         self.pdf = pdf
+        nativeToolbar = NativeToolbarController(pdf: pdf)
         agent = AgentSession(pdf: pdf)
         let content = WorkspaceView(pdf: pdf, agent: agent)
-        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
-                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+        let win = WorkspaceInputWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
+                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                            backing: .buffered, defer: false)
         win.contentViewController = NSHostingController(rootView: content)
         win.setContentSize(NSSize(width: 1240, height: 820))
         win.minSize = NSSize(width: 960, height: 560)
-        win.titleVisibility = .hidden
-        win.titlebarAppearsTransparent = true
+        win.pdf = pdf
+        win.titleVisibility = .visible
+        win.toolbarStyle = .unifiedCompact
+        win.toolbar = nativeToolbar.toolbar
         win.setFrameAutosaveName("NovaPDF Workspace")
         win.center()
         super.init(window: win)
@@ -125,13 +154,28 @@ final class WorkspaceDocument: NSDocument {
         }
     }
     required init?(coder: NSCoder) { nil }
+    @objc func showCommandPalette(_ sender: Any?) { pdf.presentation.palette.toggle() }
+    @objc func splitPDF(_ sender: Any?) { pdf.toggleSplit() }
+    @objc func nextPDFMatch(_ sender: Any?) { pdf.nextMatch(1) }
+    @objc func previousPDFMatch(_ sender: Any?) { pdf.nextMatch(-1) }
+    @objc func changePaperTheme(_ sender: NSMenuItem) {
+        if let theme = PaperTheme(rawValue: sender.title) { pdf.presentation.theme = theme }
+    }
+    @objc func performZoom(_ sender: NSMenuItem) {
+        switch sender.keyEquivalent {
+        case "+": pdf.view.zoomIn(nil)
+        case "-": pdf.view.zoomOut(nil)
+        case "0": pdf.view.scaleFactor = 1
+        default: pdf.fitPage()
+        }
+    }
     @objc func exportFlat(_ sender: Any?) { pdf.view.finishInline(); pdf.exportFlattened() }
     @objc func printPDF(_ sender: Any?) { pdf.view.finishInline(); pdf.view.print(with: NSPrintInfo.shared, autoRotate: true) }
-    @objc func findInPDF(_ sender: Any?) { pdf.focusSearch?() }
+    @objc func findInPDF(_ sender: Any?) { pdf.openFind() }
     @objc func goBackInPDF(_ sender: Any?) { pdf.view.goBack(sender) }
     @objc func goForwardInPDF(_ sender: Any?) { pdf.view.goForward(sender) }
     @objc func goToPageInPDF(_ sender: Any?) { pdf.sheet = .goToPage }
-    @objc func toggleSidebarPanel(_ sender: Any?) { withAnimation(.easeOut(duration: 0.2)) { pdf.sidebarVisible.toggle() } }
-    @objc func toggleAgent(_ sender: Any?) { withAnimation(.easeOut(duration: 0.2)) { pdf.inspectorVisible.toggle() } }
+    @objc func toggleSidebarPanel(_ sender: Any?) { pdf.togglePanel(assistant: false) }
+    @objc func toggleAgent(_ sender: Any?) { pdf.togglePanel(assistant: true) }
 }
 

@@ -39,3 +39,12 @@ struct PageGeometryEngine: Sendable {
         return CGPoint(x: x, y: y).applying(visualToPage)
     }
 }
+
+extension PageGeometryEngine {
+    /// Display points after page rotation, with an upward y axis for AppKit drawing.
+    var toDisplay: CGAffineTransform {
+        pageToVisual.concatenating(.init(a: displayedSize.width, b: 0, c: 0, d: -displayedSize.height,
+                                         tx: 0, ty: displayedSize.height))
+    }
+    var displayBounds: CGRect { CGRect(origin: .zero, size: displayedSize) }
+}

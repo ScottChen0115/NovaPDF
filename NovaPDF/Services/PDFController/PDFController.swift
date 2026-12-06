@@ -8,9 +8,18 @@ final class PDFController: NSObject {
     let session: DocumentSession
     var document: PDFDocument { session.document }
     var name: String
-    let view = ReadingView()
+    let primary = ReadingView()
+    var secondary: ReadingView?
+    var activeSecondary = false
+    var view: ReadingView { activeSecondary ? (secondary ?? primary) : primary }
+    let presentation = WorkspacePresentation()
     let undo: UndoManager
-    var mode = WorkspaceMode.read
+    var mode = WorkspaceMode.read {
+        didSet {
+            guard mode != oldValue else { return }
+            view.finishInline(); select(nil); tool = .pointer
+        }
+    }
     var sidebar = SidebarTab.pages
     var sidebarVisible = true
     var inspectorVisible = false
@@ -25,7 +34,9 @@ final class PDFController: NSObject {
     var chosen: Set<Int> = []
     var error: String?
     var query = "" { didSet { if oldValue != query { search() } } }
+    var searchOptions = SearchOptions() { didSet { if oldValue != searchOptions { search() } } }
     var matches: [PDFSelection] = []
+    var searchMessage: String?
     var matchIndex = 0
     var outline: [OutlineEntry]
     var placement: PDFAnnotationSubtype?
@@ -69,20 +80,17 @@ final class PDFController: NSObject {
         for notification in [NSNotification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange, .NSUndoManagerDidCloseUndoGroup] {
             center.addObserver(self, selector: #selector(syncUndo), name: notification, object: undo)
         }
-        center.addObserver(self, selector: #selector(syncView), name: .PDFViewPageChanged, object: view)
-        center.addObserver(self, selector: #selector(syncView), name: .PDFViewScaleChanged, object: view)
-        center.addObserver(self, selector: #selector(syncView), name: .PDFViewSelectionChanged, object: view)
+        observe(primary)
     }
 
     @objc private func syncUndo() { canUndo = undo.canUndo; canRedo = undo.canRedo }
     var count: Int { _ = session.orderRevision; _ = isLocked; return document.pageCount }
     var selectedNumbers: [Int] { chosen.isEmpty ? [pageNumber] : chosen.sorted() }
-    @objc private func syncView() {
-        if let page = view.currentPage, let number = number(of: page) { pageNumber = number }
-        scale = view.scaleFactor
+    func syncView() {
+        if let page = view.currentPage, let number = number(of: page), number != pageNumber { pageNumber = number }
+        if scale != view.scaleFactor { scale = view.scaleFactor }
         let text = view.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        selectedText = text
-        hasSelection = !text.isEmpty
+        if selectedText != text { selectedText = text; hasSelection = !text.isEmpty }
     }
     var hasTextLayer: Bool {
         let sample = min(count, 5)
@@ -110,10 +118,12 @@ final class PDFController: NSObject {
         Task { [session] in await session.annotations.prepare(session.lease) }
     }
     func closeSession() {
+        primary.themeLayer.reset(); secondary?.themeLayer.reset()
         session.annotations.discardSourceIndex()
         session.previews.close()
         searchTask?.cancel()
         cancelExport()
+        dismissSelection()
         view.cancelInline()
         select(nil)
     }
@@ -134,22 +144,12 @@ final class PDFController: NSObject {
     }
     func jump(_ page: PDFPage, rect: CGRect? = nil) {
         guard number(of: page) != nil else { return }
-        if [.singlePageContinuous, .twoUpContinuous].contains(view.displayMode),
-           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-           let clip = view.documentView?.enclosingScrollView?.contentView, view.window != nil {
-            let area = view.convert(rect ?? page.bounds(for: view.displayBox), from: page)
-            let target = clip.convert(area, from: view)
-            var bounds = clip.bounds
-            bounds.origin.y = clip.isFlipped ? target.minY - 16 : target.maxY - bounds.height + 16
-            if target.maxX > bounds.maxX || target.minX < bounds.minX { bounds.origin.x = target.midX - bounds.width / 2 }
-            let destination = clip.constrainBoundsRect(bounds).origin
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.2
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                clip.animator().setBoundsOrigin(destination)
-            }
-        } else if let rect { view.go(to: rect.insetBy(dx: -8, dy: -8), on: page) }
-        else { view.go(to: page) }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.2
+            context.allowsImplicitAnimation = context.duration > 0
+            if let rect { view.go(to: rect.insetBy(dx: -8, dy: -8), on: page) }
+            else { view.go(to: page) }
+        }
         syncView()
     }
     func fitWidth() {
@@ -186,6 +186,10 @@ final class PDFController: NSObject {
         session.prepare(delta)
         apply()
         session.commit(delta)
+        for reader in [primary, secondary].compactMap({ $0 }) where reader !== view {
+            reader.documentView?.needsDisplay = true
+            reader.refreshAdornments()
+        }
         view.window?.makeFirstResponder(view)
         undo.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated { target.edit(title, delta: delta.inverse, apply: revert, revert: apply) }

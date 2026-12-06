@@ -21,21 +21,32 @@ import Observation
     @ObservationIgnored private var source: SourceAnnotationIndex?
     @ObservationIgnored private var indexing: Task<SourceAnnotationIndex?, Never>?
     @ObservationIgnored private var originalOrder = true
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private(set) var pageReads = 0
 
     func prepare(_ lease: SnapshotLease?) async {
         guard originalOrder, source == nil, let lease else { return }
+        let token = generation
         let task = indexing ?? Task.detached(priority: .utility) { SourceAnnotationIndex.read(lease) }
         indexing = task
         let result = await task.value
+        guard generation == token else { return }
         if originalOrder { source = result }
         indexing = nil
     }
 
     func discardSourceIndex() {
+        generation = UUID()
         originalOrder = false
         source = nil
         indexing?.cancel()
         indexing = nil
+    }
+
+    func rebase() {
+        discardSourceIndex()
+        originalOrder = true
+        cursor = 0
     }
 
     func makeGroupID() -> String {
@@ -57,6 +68,7 @@ import Observation
     }
 
     func update(_ page: PDFPage) {
+        pageReads += 1
         removeMemberships(of: page)
         var pageFolios = [PDFAnnotation]()
         var memberships = [String: Set<PDFAnnotation>]()
@@ -94,7 +106,7 @@ import Observation
         guard cursor < document.pageCount else { return false }
         let index: Int
         if let source {
-            guard let candidate = source.pages.integerGreaterThanOrEqualTo(cursor) else {
+            guard let candidate = source.editablePages.integerGreaterThanOrEqualTo(cursor) else {
                 cursor = document.pageCount
                 return false
             }
@@ -118,12 +130,22 @@ import Observation
         return Array(groups[key] ?? [item])
     }
 
-    func willReorder(in document: PDFDocument) {
+    func willReorder(in document: PDFDocument, lease: SnapshotLease?) {
+        if originalOrder, source == nil, let lease, !document.isEncrypted {
+            source = SourceAnnotationIndex.read(lease)
+        }
+        if let source {
+            for index in source.folioPages {
+                if let page = document.page(at: index) { update(page) }
+            }
+            return
+        }
         // Discover legacy page counters once. Later moves and undo reuse the index.
         while scanNext(in: document) {}
     }
 
     func didReorder(from before: [PDFPage], to after: [PDFPage]) {
+        let oldSource = source
         discardSourceIndex()
         let remaining = Set(after)
         for page in before where !remaining.contains(page) {
@@ -134,6 +156,17 @@ import Observation
         sections = after.compactMap { sectionsByPage[$0] }
         let previous = Set(before)
         for page in after where !previous.contains(page) { update(page) }
-        cursor = after.count
+        if let oldSource {
+            let newIndex = Dictionary(uniqueKeysWithValues: after.enumerated().map { ($1, $0) })
+            func remap(_ indices: IndexSet) -> IndexSet {
+                IndexSet(indices.compactMap { before.indices.contains($0) ? newIndex[before[$0]] : nil })
+            }
+            var moved = SourceAnnotationIndex()
+            moved.editablePages = remap(oldSource.editablePages)
+            moved.folioPages = remap(oldSource.folioPages)
+            moved.groups = oldSource.groups.mapValues(remap)
+            source = moved
+            cursor = 0
+        } else { cursor = after.count }
     }
 }

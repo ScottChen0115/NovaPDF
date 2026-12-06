@@ -5,7 +5,10 @@ import XCTest
 
 /// Reports timing diagnostics separately from deterministic state assertions.
 final class ScrollPerformanceTests: XCTestCase {
-    @MainActor func testLargeWindowScrollAtDisplayCadence() throws {
+    @MainActor func testLargeWindowScrollAtDisplayCadence() async throws { try await measure(.crisp) }
+    @MainActor func testSmartDarkLargeWindowScrollAtDisplayCadence() async throws { try await measure(.smart) }
+
+    @MainActor private func measure(_ theme: PaperTheme) async throws {
         let source = DocumentFixture.url()
         defer { try? FileManager.default.removeItem(at: source) }
         try DocumentFixture.write(to: source, pages: 1500)
@@ -17,10 +20,22 @@ final class ScrollPerformanceTests: XCTestCase {
         let workspace = try XCTUnwrap(document.windowControllers.first as? WorkspaceWindow)
         let window = try XCTUnwrap(workspace.window)
         let view = workspace.pdf.view
+        let old = workspace.pdf.presentation.theme
+        defer { workspace.pdf.presentation.theme = old }
+        workspace.pdf.presentation.theme = theme
         window.makeKeyAndOrderFront(nil)
         window.display()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        try await Task.sleep(for: .milliseconds(120))
         let scroll = try XCTUnwrap(view.documentView?.enclosingScrollView)
+        if theme != .crisp {
+            let id = workspace.pdf.session.record(for: try workspace.pdf.page(1)).id
+            let deadline = Date().addingTimeInterval(12)
+            while !view.themeLayer.hasFrame(for: id), Date() < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+                window.displayIfNeeded()
+            }
+            XCTAssertTrue(view.themeLayer.hasFrame(for: id), "首个可见页应实际完成调色")
+        }
         let maximum = window.screen?.maximumFramesPerSecond ?? 0
         guard maximum > 0 else { throw XCTSkip("需要连接屏幕以测量刷新回调") }
         for rate in Set([min(maximum, 60), min(maximum, 120)]).sorted() {
@@ -38,14 +53,14 @@ final class ScrollPerformanceTests: XCTestCase {
             let frameCount = rate * 3
             let deadline = Date().addingTimeInterval(8)
             while sample.times.count < frameCount && Date() < deadline {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+                try await Task.sleep(for: .milliseconds(10))
             }
             link.invalidate()
             guard sample.times.count >= frameCount else { throw XCTSkip("当前窗口没有持续收到屏幕刷新回调") }
             let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
             let page = try XCTUnwrap(view.page(for: center, nearest: true))
             XCTAssertGreaterThan(try XCTUnwrap(workspace.pdf.number(of: page)), 1)
-            print(sample.report)
+            print(theme.rawValue, sample.report)
         }
     }
 }

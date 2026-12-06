@@ -135,3 +135,25 @@ extension RegistryTests {
         XCTAssertEqual(pdf.group(saved).count, 3)
     }
 }
+
+extension RegistryTests {
+    @MainActor func testColdReorderOf1500LinkedPagesReadsOnlyEditablePage() throws {
+        let url = DocumentFixture.url()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DocumentFixture.write(to: url, pages: 1500) { i in
+            let highlight = i == 1 ? "<< /Subtype /Highlight /Rect [30 30 60 60] >>" : ""
+            return "/Annots [<< /Subtype /Link /Rect [10 10 20 20] >> \(highlight)]"
+        }
+        let (doc, lease) = try DocumentFileStore.open(url)
+        let pdf = PDFController(document: doc, name: "链接", undo: UndoManager(), lease: lease)
+        let index = try XCTUnwrap(SourceAnnotationIndex.read(lease))
+        XCTAssertEqual(index.editablePages, IndexSet(integer: 1))
+        XCTAssertTrue(index.folioPages.isEmpty)
+        try pdf.organize("move", numbers: [2], destination: 1)
+        let registry = pdf.session.annotations
+        XCTAssertEqual(registry.pageReads, 0)
+        while registry.scanNext(in: doc) {}
+        XCTAssertEqual(registry.pageReads, 1)
+        XCTAssertEqual(registry.sections.first?.page, doc.page(at: 0))
+    }
+}

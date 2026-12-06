@@ -127,11 +127,15 @@ final class WorkspaceTests: XCTestCase {
     }
     @MainActor func testAgentResetAndCrossTurnReasoningPruning() async throws {
         let pdf = makeController()
-        let agent = AgentSession(pdf: pdf) { _, history, _, _, update in
+        let agent = AgentSession(pdf: pdf) { config, history, thinking, tools, update in
             let turn = history.filter { $0.role == "user" }.count
             if turn == 2 {
                 let oldReasoning = history.filter { $0.role == "assistant" }.compactMap(\.reasoning_content)
                 XCTAssertTrue(oldReasoning.isEmpty)
+                let request = try DeepSeekService.request(config: config, history: history, thinking: thinking, tools: tools)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+                let messages = try XCTUnwrap(body["messages"] as? [[String: Any]])
+                XCTAssertEqual(messages.first { $0["role"] as? String == "assistant" }?["reasoning_content"] as? String, "thought 1")
             }
             await update("OK \(turn)", "thought \(turn)")
             return .assistant("OK \(turn)", thinking: "thought \(turn)", calls: [])

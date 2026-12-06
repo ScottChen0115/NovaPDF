@@ -13,6 +13,7 @@ enum NovaPDFApp {
     }
 }
 @MainActor final class ApplicationDelegate: NSObject, NSApplicationDelegate {
+    private let recentFiles = RecentFilesMenu()
     private var settings: NSWindow?
     private let compatibilityReader = CompatibilityReader()
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -58,6 +59,8 @@ enum NovaPDFApp {
         action(app, "退出 NovaPDF", "terminate:", "q")
         let file = menu("文件")
         action(file, "打开文件…", "openDocument:", "o", target: NSDocumentController.shared)
+        let recent = NSMenuItem(title: "打开最近使用的文件", action: nil, keyEquivalent: "")
+        file.addItem(recent); recent.submenu = recentFiles.menu
         action(file, "以兼容阅读模式打开…", "open:", target: compatibilityReader)
         action(file, "打开使用指南", "newDocument:", "n", target: NSDocumentController.shared)
         file.addItem(.separator())
@@ -77,7 +80,19 @@ enum NovaPDFApp {
         action(edit, "查找…", "findInPDF:", "f")
         let view = menu("显示")
         action(view, "切换侧边栏", "toggleSidebarPanel:", "s", modifiers: [.command, .control])
-        action(view, "AI 助手", "toggleAgent:", "a", modifiers: [.shift, .command])
+        action(view, "命令面板…", "showCommandPalette:", "k")
+        action(view, "单文档分屏", "splitPDF:", "d", modifiers: [.control,.command])
+        action(view, "切换全屏", "toggleFullScreen:", "f", modifiers: [.control,.command])
+        for (title, key) in [("放大","+"),("缩小","-"),("实际大小","0"),("适应页面","9")] {
+            action(view, title, "performZoom:", key)
+        }
+        action(edit, "下一个匹配", "nextPDFMatch:", "g")
+        action(edit, "上一个匹配", "previousPDFMatch:", "g", modifiers: [.shift,.command])
+        let item = NSMenuItem(title: "纸张外观", action: nil, keyEquivalent: "")
+        view.addItem(item)
+        let themes = NSMenu(title: "纸张外观"); item.submenu = themes
+        for theme in PaperTheme.allCases { action(themes, theme.rawValue, "changePaperTheme:") }
+        action(view, "文档助手", "toggleAgent:", "a", modifiers: [.shift, .command])
         view.addItem(.separator())
         action(view, "前往页面…", "goToPageInPDF:", "g", modifiers: [.command, .option])
         action(view, "后退", "goBackInPDF:", "[")

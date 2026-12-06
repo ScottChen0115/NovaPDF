@@ -23,6 +23,11 @@ actor PageWorker {
         }
     }
 
+    func themed(_ source: PageSource, theme: PaperTheme, scale: CGFloat, force: Bool) -> ThemeFrame? {
+        guard !Task.isCancelled, let (doc, index) = page(source), let page = doc.page(at: index) else { return nil }
+        return autoreleasepool { try? PaperThemeRenderer.render(page, theme: theme, scale: scale, force: force) }
+    }
+
     func thumbnail(_ source: PageSource) -> CGImage? {
         guard !Task.isCancelled, let (doc, index) = page(source), let page = doc.page(at: index) else { return nil }
         return autoreleasepool {
@@ -36,6 +41,10 @@ actor PageWorker {
     private var filePagesSearched = 0
 
     func search(_ needle: String, in source: PageSource) -> [NSRange] {
+        guard let expression = try? SearchOptions().expression(needle) else { return [] }
+        return search(expression, in: source)
+    }
+    func search(_ expression: NSRegularExpression, in source: PageSource) -> [NSRange] {
         if case .file = source {
             // PDFKit retains decoded page text with the document. Reopen the
             // immutable generation periodically to bound a long search's footprint.
@@ -48,7 +57,8 @@ actor PageWorker {
         }
         return autoreleasepool {
             guard !Task.isCancelled, let (doc, index) = page(source), let page = doc.page(at: index) else { return [] }
-            return PDFController.ranges(of: needle, in: page.string ?? "")
+            let text = page.string ?? ""
+            return expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).map(\.range).filter { $0.length > 0 }
         }
     }
 }
@@ -74,6 +84,12 @@ actor PageWorker {
             self.session = session
             self.prefetch = prefetch
         }
+    }
+
+    func cachedImage(for record: PageRecord) -> NSImage? {
+        guard !closed else { return nil }
+        if record.previewRevision == record.revision, let displayed = record.displayedPreview { return displayed }
+        return cache.object(forKey: Key(id: record.id, revision: record.revision).cacheKey)
     }
 
     private var freeWorkers = [PageWorker(), PageWorker()]
@@ -115,7 +131,7 @@ actor PageWorker {
         guard !closed, !Task.isCancelled, session.document.index(for: page) < session.document.pageCount else { return nil }
         let record = session.record(for: page)
         let key = Key(id: record.id, revision: record.revision)
-        if let image = cache.object(forKey: key.cacheKey) { return image }
+        if let image = cachedImage(for: record) { return image }
         let waiter = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -155,6 +171,9 @@ actor PageWorker {
                    let source = request.session.source(for: request.page),
                    let pixels = await worker.thumbnail(source), !Task.isCancelled, isCurrent(request) {
                     let rendered = NSImage(cgImage: pixels, size: .zero)
+                    let record = request.session.record(for: request.page)
+                    record.previewRevision = request.key.revision
+                    record.displayedPreview = rendered
                     cache.setObject(rendered, forKey: request.key.cacheKey, cost: pixels.bytesPerRow * pixels.height)
                     image = rendered
                 }

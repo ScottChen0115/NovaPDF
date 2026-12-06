@@ -53,15 +53,19 @@ extension PDFController {
         )
     }
     func replacementObjects(_ draft: InlineDraft, format: TextFormat) -> [(PDFPage, PDFAnnotation)] {
-        var rect = draft.bounds
+        guard let geometry = try? PageGeometryEngine(draft.page) else { return [] }
+        let start = draft.bounds.applying(geometry.toDisplay).standardized
+        var rect = start
         let size = (draft.text as NSString).size(withAttributes: [.font: format.font])
-        rect.size.width = min(draft.page.bounds(for: .cropBox).maxX - rect.minX, max(rect.width, ceil(size.width) + 4))
+        rect.size.width = min(geometry.displayedSize.width - rect.minX, max(rect.width, ceil(size.width) + 4))
         let wrapped = (draft.text as NSString).boundingRect(
             with: CGSize(width: max(1, rect.width - 3), height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: format.font])
         rect.size.height = max(rect.height, max(size.height, ceil(wrapped.height)) + 2)
-        rect.origin.y = draft.bounds.maxY - rect.height
+        rect.origin.y = start.maxY - rect.height
+        rect = rect.intersection(geometry.displayBounds).applying(geometry.toDisplay.inverted()).standardized
         let text = textObject(draft.text, bounds: rect, format: format)
+        text.setValue(geometry.rotation, forAnnotationKey: .init(rawValue: "/Rotate"))
         guard let paper = draft.paper else { return [(draft.page, text)] }
         let mask = rectangle(draft.bounds.insetBy(dx: -0.6, dy: -0.6), fill: paper, stroke: .clear)
         mask.tag("mask")
@@ -80,7 +84,7 @@ extension PDFController {
             if unchanged { return }
             draft.text = text
             let before = (item.contents, item.font, item.fontColor, item.bounds)
-            let bounds = replacementObjects(draft, format: style).last!.1.bounds
+            guard let bounds = replacementObjects(draft, format: style).last?.1.bounds else { throw WorkspaceError("文字边界无效。") }
             edit("编辑文字", pages: [draft.page]) {
                 item.contents = text
                 item.font = style.font
@@ -194,65 +198,72 @@ extension PDFController {
         else {
             throw WorkspaceError("页码或透明度无效。")
         }
-        let json = String(decoding: try JSONEncoder().encode(style), as: UTF8.self)
-        var old: [PDFAnnotation] = []
-        var new: [(PDFPage, PDFAnnotation)] = []
+        var old = [PDFAnnotation]()
+        var new = [(PDFPage, PDFAnnotation)]()
         for n in range {
             let page = try page(n)
-            let box = page.bounds(for: .cropBox)
             old += page.annotations.filter { $0.novaRole == role }
-            if remove { continue }
-            var items: [PDFAnnotation] = []
-            if role == "watermark" {
-                guard !style.text.isEmpty else { throw WorkspaceError("请输入水印文字。") }
-                let image = try ImageStamp.artwork(size: box.size) {
-                    let font = NSFont.systemFont(ofSize: min(48, box.width / 8), weight: .semibold)
-                    let attrs: [NSAttributedString.Key: Any] = [
-                        .font: font, .foregroundColor: style.color.withAlphaComponent(style.opacity),
-                    ]
-                    let text = style.text as NSString
-                    let size = text.size(withAttributes: attrs)
-                    let columns = style.tiled ? 3 : 1
-                    let rows = style.tiled ? 4 : 1
-                    for row in 0..<rows {
-                        for col in 0..<columns {
-                            NSGraphicsContext.saveGraphicsState()
-                            let transform = NSAffineTransform()
-                            transform.translateX(
-                                by: (CGFloat(col) + 0.5) * box.width / CGFloat(columns),
-                                yBy: (CGFloat(row) + 0.5) * box.height / CGFloat(rows))
-                            transform.rotate(byDegrees: style.rotation)
-                            let factor = min(1, box.width / (CGFloat(columns) * max(1, size.width) * 1.12))
-                            transform.scale(by: factor)
-                            transform.concat()
-                            text.draw(at: CGPoint(x: -size.width / 2, y: -size.height / 2), withAttributes: attrs)
-                            NSGraphicsContext.restoreGraphicsState()
-                        }
-                    }
-                }
-                items = [try ImageStamp.make(image, bounds: box)]
-            } else {
-                for (key, template) in [("header", style.header), ("footer", style.footer)] where !template.isEmpty {
-                    var format = TextFormat()
-                    format.size = 10
-                    format.color = style.color
-                    let y = key == "header" ? box.maxY - 26 : box.minY + 10
-                    let a = textObject(
-                        folio(template, n),
-                        bounds: CGRect(x: box.minX + 12, y: y, width: max(1, box.width - 24), height: 16),
-                        format: format)
-                    a.alignment = .center
-                    a.setValue(template, forAnnotationKey: .init(rawValue: "/NovaTemplate"))
-                    items.append(a)
-                }
-            }
-            for a in items {
-                a.tag(role)
-                a.setValue(json, forAnnotationKey: Decoration.key)
-                new.append((page, a))
-            }
+            if !remove { new += try decorations(style, role: role, page: page, number: n).map { (page, $0) } }
         }
         try exchange(removing: old, adding: new, title: role == "watermark" ? "设置水印" : "设置页眉页脚")
+    }
+
+    func decorations(_ style: Decoration, role: String, page: PDFPage, number n: Int) throws -> [PDFAnnotation] {
+        let geometry = try PageGeometryEngine(page)
+        let box = geometry.displayBounds
+        let json = String(decoding: try JSONEncoder().encode(style), as: UTF8.self)
+        var items: [PDFAnnotation] = []
+        if role == "watermark" {
+            guard !style.text.isEmpty else { throw WorkspaceError("请输入水印文字。") }
+            let image = try ImageStamp.artwork(size: geometry.crop.size) {
+                let pageToBitmap = CGAffineTransform(translationX: -geometry.crop.minX, y: -geometry.crop.minY)
+                NSGraphicsContext.current?.cgContext.concatenate(geometry.toDisplay.inverted().concatenating(pageToBitmap))
+                let font = NSFont.systemFont(ofSize: min(48, box.width / 8), weight: .semibold)
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font, .foregroundColor: style.color.withAlphaComponent(style.opacity),
+                ]
+                let text = style.text as NSString
+                let size = text.size(withAttributes: attrs)
+                let columns = style.tiled ? 3 : 1
+                let rows = style.tiled ? 4 : 1
+                for row in 0..<rows {
+                    for col in 0..<columns {
+                        NSGraphicsContext.saveGraphicsState()
+                        let transform = NSAffineTransform()
+                        transform.translateX(
+                            by: (CGFloat(col) + 0.5) * box.width / CGFloat(columns),
+                            yBy: (CGFloat(row) + 0.5) * box.height / CGFloat(rows))
+                        transform.rotate(byDegrees: style.rotation)
+                        let factor = min(1, box.width / (CGFloat(columns) * max(1, size.width) * 1.12))
+                        transform.scale(by: factor)
+                        transform.concat()
+                        text.draw(at: CGPoint(x: -size.width / 2, y: -size.height / 2), withAttributes: attrs)
+                        NSGraphicsContext.restoreGraphicsState()
+                    }
+                }
+            }
+            items = [try ImageStamp.make(image, bounds: geometry.crop)]
+        } else {
+            for (key, template) in [("header", style.header), ("footer", style.footer)] where !template.isEmpty {
+                var format = TextFormat()
+                format.size = 10
+                format.color = style.color
+                let y = key == "header" ? box.maxY - 26 : box.minY + 10
+                let a = textObject(
+                    folio(template, n),
+                    bounds: CGRect(x: box.minX + 12, y: y, width: max(1, box.width - 24), height: 16).applying(geometry.toDisplay.inverted()).standardized,
+                    format: format)
+                a.alignment = .center
+                a.setValue(geometry.rotation, forAnnotationKey: .init(rawValue: "/Rotate"))
+                a.setValue(template, forAnnotationKey: .init(rawValue: "/NovaTemplate"))
+                items.append(a)
+            }
+        }
+        for a in items {
+            a.tag(role)
+            a.setValue(json, forAnnotationKey: Decoration.key)
+        }
+        return items
     }
     func folio(_ template: String, _ n: Int) -> String {
         template.replacingOccurrences(of: "{page}", with: String(n)).replacingOccurrences(

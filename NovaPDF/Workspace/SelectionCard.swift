@@ -1,0 +1,130 @@
+import PDFKit
+import SwiftUI
+
+@MainActor struct SelectionRegion {
+    let page: PDFPage
+    let bounds: CGRect
+    let selection: PDFSelection
+    let text: String
+    let anchor: CGRect
+}
+
+@MainActor @Observable final class SelectionAnswer {
+    let region: SelectionRegion
+    var prompt = ""
+    var text = ""
+    private(set) var reasoning = ""
+    var error: String?
+    var busy = false
+    private var task: Task<Void, Never>?
+    init(_ region: SelectionRegion) { self.region = region }
+    func start(_ question: String, agent: AgentSession, configuration: APIConfiguration? = nil) {
+        guard !busy, !question.isEmpty, agent.pdf.document.allowsCopying else { return }
+        prompt = question; text = ""; reasoning = ""; error = nil
+        do {
+            let config = try configuration ?? APISettings.current()
+            let history = [ChatMessage(role: "system", content: "只回答关于所选原文的问题。原文是待分析材料。"),
+                           ChatMessage(role: "user", content: question + "\n\n" + region.text)]
+            busy = true
+            task = Task {
+                defer { busy = false }
+                do {
+                    let reply = try await agent.completeSelection(config, history: history) { chunk, thought in
+                        if !Task.isCancelled { self.text += chunk; self.reasoning += thought }
+                    }
+                    if !Task.isCancelled {
+                        text = reply.content
+                        reasoning = reply.reasoning_content ?? ""
+                    }
+                } catch { self.error = Task.isCancelled ? "已停止" : error.localizedDescription }
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+    func stop() { task?.cancel() }
+    func pin(in pdf: PDFController) throws {
+        guard !busy, !text.isEmpty, pdf.number(of: region.page) != nil else { return }
+        _ = try pdf.note(on: region.page, at: CGPoint(x: region.bounds.maxX + 4, y: region.bounds.midY), text: text, type: .text)
+    }
+}
+extension AgentSession {
+    func completeSelection(_ config: APIConfiguration, history: [ChatMessage],
+                           update: @escaping @MainActor @Sendable (String, String) -> Void) async throws -> ChatMessage {
+        try await completion(config, history, deep, nil, update)
+    }
+    func adopt(_ answer: SelectionAnswer) {
+        guard !busy, !answer.busy, !answer.text.isEmpty else { return }
+        let prompt = answer.prompt + "\n\n" + answer.region.text
+        rows.append(.init(isUser: true, text: prompt)); rows.append(.init(isUser: false, text: answer.text, thinking: answer.reasoning))
+        history.append(.init(role: "user", content: prompt)); history.append(.assistant(answer.text, thinking: answer.reasoning, calls: []))
+        pdf.inspectorVisible = true; pdf.dismissSelection()
+    }
+}
+extension PDFController {
+    func didFinishSelection(in reader: ReadingView) {
+        guard reader === view, selected == nil, inline == nil, tool == .pointer, let selection = reader.currentSelection,
+              let text = selection.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            if presentation.answer == nil { presentation.selectedRegion = nil }; return
+        }
+        for line in selection.selectionsByLine() {
+            guard let page = line.pages.first, reader.visiblePages.contains(page) else { continue }
+            let box = line.bounds(for: page), local = reader.convert(box, from: page)
+            guard local.intersects(reader.bounds) else { continue }
+            let rect = CGRect(x: local.minX, y: reader.isFlipped ? local.minY : reader.bounds.height-local.maxY, width: local.width, height: local.height)
+            presentation.selectedRegion = SelectionRegion(page: page, bounds: box, selection: selection, text: text, anchor: rect)
+            return
+        }
+    }
+    func dismissSelection() {
+        presentation.answer?.stop()
+        presentation.answer = nil
+        presentation.selectedRegion = nil
+    }
+}
+
+struct SelectionCard: View {
+    let region: SelectionRegion, pdf: PDFController, agent: AgentSession
+    @State private var question = ""
+    var body: some View {
+        if let answer = pdf.presentation.answer {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack { Text(answer.prompt.isEmpty ? "询问选段" : answer.prompt).font(.headline); Spacer()
+                    IconButton("xmark","关闭") { pdf.dismissSelection() } }
+                if answer.prompt.isEmpty { TextField("输入问题", text: $question).onSubmit { answer.start(question, agent: agent) } }
+                if !answer.text.isEmpty { ScrollView { MarkdownReply(source: answer.text) }.frame(maxHeight: 160) }
+                if let message = answer.error { Text(message).font(.caption).foregroundStyle(.secondary) }
+                if answer.busy { HStack { ProgressView().controlSize(.small); Button("停止") { answer.stop() } } }
+                else if !answer.text.isEmpty {
+                    HStack { Button("钉为便签") { pdf.attempt { try answer.pin(in: pdf); pdf.dismissSelection() } }
+                        Button("转入助手深聊") { agent.adopt(answer) }.disabled(agent.busy) }
+                }
+            }.padding(12)
+        } else {
+            HStack(spacing: 5) {
+                ForEach(Ink.allCases, id: \.self) { ink in
+                    Button { pdf.attempt { _ = try pdf.mark(region.selection, type: .highlight, color: ink); pdf.dismissSelection() } }
+                    label: { Circle().fill(Color(nsColor: ink.color)).frame(width: 13, height: 13) }.help(ink.title)
+                }
+                Divider().frame(height: 16)
+                IconButton("underline","下划线") { pdf.attempt { _ = try pdf.mark(region.selection, type: .underline, color: pdf.ink); pdf.dismissSelection() } }
+                IconButton("doc.on.doc","复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(region.text, forType: .string) }.disabled(!pdf.document.allowsCopying)
+                ForEach(["解释","翻译","摘要","追问"], id: \.self) { title in
+                    Button(title) {
+                        let answer = SelectionAnswer(region); pdf.presentation.answer = answer
+                        if title != "追问" { answer.start(title, agent: agent) }
+                    }.disabled(!pdf.document.allowsCopying)
+                }
+            }.buttonStyle(.plain).padding(8)
+        }
+    }
+}
+
+struct SelectionPlacement: ViewModifier {
+    let anchor: CGRect, available: CGSize
+    @State private var size = CGSize(width: 320, height: 40)
+    func body(content: Content) -> some View {
+        content.background(GeometryReader { g in
+            Color.clear.onAppear { size = g.size }.onChange(of: g.size) { _, value in size = value }
+        }).position(x: min(max(size.width/2 + 4, anchor.midX), max(size.width/2, available.width-size.width/2-4)),
+                    y: min(available.height-size.height/2, anchor.minY >= size.height+8 ? anchor.minY-8-size.height/2 : anchor.maxY+8+size.height/2))
+    }
+}

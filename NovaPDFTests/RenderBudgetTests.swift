@@ -103,3 +103,12 @@ extension RenderBudgetTests {
                      Double(after.ru_maxrss - before.ru_maxrss) / 1048576))
     }
 }
+
+extension RenderBudgetTests {
+    @MainActor func testThumbnailKeepsOldFrameOnlyForSamePage() {
+        let id = UUID(), image = NSImage(size: CGSize(width: 10, height: 10))
+        let frame = ThumbnailFrame(id: id, pixels: image)
+        XCTAssertTrue(frame.image(for: id) === image)
+        XCTAssertNil(frame.image(for: UUID()))
+    }
+}

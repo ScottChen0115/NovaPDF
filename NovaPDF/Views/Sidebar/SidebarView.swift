@@ -146,22 +146,29 @@ private struct Thumbnail: View {
     let pdf: PDFController
     let page: PDFPage
     let revision: Int
-    @State private var image: NSImage?
+    @State private var frame = ThumbnailFrame()
     private struct Key: Hashable { let page: ObjectIdentifier; let revision: Int }
     var body: some View {
+        let record = pdf.session.record(for: page)
         Group {
-            if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) }
+            if let image = pdf.session.previews.cachedImage(for: record) ?? frame.image(for: record.id) { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) }
             else { Rectangle().fill(.white) }
         }
         .frame(width: 112, height: 138)
         .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
         .task(id: Key(page: ObjectIdentifier(page), revision: revision)) {
-            image = nil
+            let id = pdf.session.record(for: page).id
             let result = await pdf.session.previews.image(for: page, session: pdf.session)
             guard !Task.isCancelled else { return }
-            image = result
+            if let result { frame = ThumbnailFrame(id: id, pixels: result) }
 
         }
     }
 }
 
+
+struct ThumbnailFrame {
+    var id: UUID?
+    var pixels: NSImage?
+    func image(for pageID: UUID) -> NSImage? { id == pageID ? pixels : nil }
+}

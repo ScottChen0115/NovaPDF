@@ -15,6 +15,21 @@ struct ChatMessage: Codable, Sendable {
     var reasoning_content: String?
     var tool_calls: [ToolCall]?
     var tool_call_id: String?
+    // Completed turns can omit reasoning in text-only requests. A later tool
+    // request still needs the provider's exact bytes, including whitespace.
+    private(set) var completedReasoning: String?
+    enum CodingKeys: String, CodingKey { case role, content, reasoning_content, tool_calls, tool_call_id }
+
+    mutating func finishReasoningTurn() {
+        if let reasoning_content { completedReasoning = reasoning_content; self.reasoning_content = nil }
+    }
+    func forToolReplay() -> Self {
+        guard role == "assistant", reasoning_content == nil else { return self }
+        var copy = self
+        copy.reasoning_content = completedReasoning ?? ""
+        return copy
+    }
+
     static func assistant(_ content: String, thinking: String, calls: [ToolCall]) -> Self {
         .init(role: "assistant", content: content, reasoning_content: thinking, tool_calls: calls.isEmpty ? nil : calls)
     }
@@ -120,7 +135,8 @@ struct DeepSeekService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 120
-        request.httpBody = try JSONEncoder().encode(Payload(model: config.model, messages: history,
+        let messages = tools == nil ? history : history.map { $0.forToolReplay() }
+        request.httpBody = try JSONEncoder().encode(Payload(model: config.model, messages: messages,
             thinking: .init(type: thinking ? "enabled" : "disabled"), tools: tools))
         return request
     }

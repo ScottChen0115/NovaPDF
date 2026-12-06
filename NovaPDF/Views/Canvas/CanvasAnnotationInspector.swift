@@ -4,6 +4,8 @@ import SwiftUI
 extension ReadingView {
     fileprivate func paint() {
         guard let owner else { return }
+        themeLayer.draw(in: self, pdf: owner)
+        if self === owner.view { owner.presentation.preview?.draw(in: self) }
         for page in visiblePages {
             NSColor.black.withAlphaComponent(0.22).setStroke()
             let edge = NSBezierPath(rect: convert(page.bounds(for: displayBox), from: page))
@@ -90,7 +92,8 @@ extension ReadingView {
         var rect = convert(draft.bounds, from: draft.page)
         rect.size.width = max(rect.width, min(200, bounds.maxX - rect.minX))
         rect.size.height = max(rect.height, field.fittingSize.height)
-        field.frame = rect
+        let paper = convert(draft.page.bounds(for: .cropBox), from: draft.page)
+        field.frame = rect.intersection(paper)
     }
     @objc func finishInline() {
         guard let field, let owner else { return }
@@ -143,7 +146,7 @@ extension ReadingView {
                     NSPasteboard.general.setString(text, forType: .string)
                 }
                 for task in ["解释", "翻译", "润色"] {
-                    add("让 DeepSeek \(task)此段", to: menu) { owner.askAgent?("请\(task)以下选段：\n" + text) }
+                    add("让文档助手 \(task)此段", to: menu) { owner.askAgent?("请\(task)以下选段：\n" + text) }
                 }
             }
         } else {

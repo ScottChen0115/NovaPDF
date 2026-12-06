@@ -15,7 +15,7 @@ final class DividerTests: XCTestCase {
         defer { window.orderOut(nil) }
         window.display()
         func settle() {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.26))
             root.layoutSubtreeIfNeeded()
         }
         func handles(in view: NSView) -> [DividerHandle] {
@@ -52,14 +52,34 @@ final class DividerTests: XCTestCase {
         pdf.inspectorVisible = true
         settle()
         XCTAssertEqual(pdf.view.bounds.width, 320, accuracy: 1)
+        let preferredRight = try handle(-1).paneWidth
         window.setContentSize(NSSize(width: 960, height: 600))
         settle()
         XCTAssertGreaterThanOrEqual(pdf.view.bounds.width, 319)
         XCTAssertGreaterThanOrEqual(try handle(-1).paneWidth, 280)
+        window.setContentSize(NSSize(width: 1240, height: 600))
+        settle()
+        XCTAssertEqual(try handle(-1).paneWidth, preferredRight, accuracy: 1)
+        for direction: CGFloat in [1, -1] {
+            let h = try handle(direction)
+            XCTAssertEqual(h.bounds.width, 8, accuracy: 0.1)
+            let start = h.convert(CGPoint(x: 4, y: 100), to: nil)
+            XCTAssertTrue(root.hitTest(root.convert(start, from: nil)) === h)
+            for count in 1...2 {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: start, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 20 + count, clickCount: count, pressure: type == .leftMouseUp ? 0 : 1))
+                    window.sendEvent(event)
+                }
+            }
+            settle()
+            XCTAssertEqual(try handle(direction).paneWidth, direction > 0 ? 210 : 330, accuracy: 1)
+        }
     }
 
     @MainActor func testRenderedDividerContrastInBothAppearances() throws {
-        let handle = DividerHandle(frame: NSRect(x: 0, y: 0, width: WorkspaceDivider.thickness, height: 80))
+        let handle = DividerHandle(frame: NSRect(x: 0, y: 0, width: 8, height: 80))
         func luminance(_ color: NSColor) throws -> CGFloat {
             let c = try XCTUnwrap(color.usingColorSpace(.sRGB))
             func linear(_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
@@ -69,10 +89,14 @@ final class DividerTests: XCTestCase {
             handle.dark = dark
             for increased in [false, true] {
                 handle.highContrast = increased
-                let image = try XCTUnwrap(handle.bitmapImageRepForCachingDisplay(in: handle.bounds))
-                handle.cacheDisplay(in: handle.bounds, to: image)
+                let surface = NSView(frame: handle.bounds)
+                surface.wantsLayer = true
+                surface.layer?.backgroundColor = DesignTokens.canvasDesk(dark ? .dusk : .crisp).cgColor
+                surface.addSubview(handle)
+                let image = try XCTUnwrap(surface.bitmapImageRepForCachingDisplay(in: surface.bounds))
+                surface.cacheDisplay(in: surface.bounds, to: image)
                 let scale = CGFloat(image.pixelsWide) / handle.bounds.width
-                let line = try luminance(XCTUnwrap(image.colorAt(x: Int(5.5 * scale), y: image.pixelsHigh / 8)))
+                let line = try luminance(XCTUnwrap(image.colorAt(x: Int(4.5 * scale), y: image.pixelsHigh / 8)))
                 let background = try luminance(XCTUnwrap(image.colorAt(x: 0, y: image.pixelsHigh / 8)))
                 let ratio = (max(line, background) + 0.05) / (min(line, background) + 0.05)
                 XCTAssertGreaterThan(ratio, increased ? 7 : 3)

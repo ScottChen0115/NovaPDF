@@ -31,6 +31,16 @@ extension ReadingView {
     }
     func handleCanvasEvent(_ event: NSEvent) -> Bool {
         guard let owner, let window, event.window === window else { return false }
+        if handHeld, let clip = documentView?.enclosingScrollView?.contentView {
+            let at = event.locationInWindow
+            if event.type == .leftMouseDown { panStart = (at, clip.bounds); NSCursor.closedHand.set(); return true }
+            if let (start, bounds) = panStart, event.type == .leftMouseDragged {
+                let delta = clip.convert(at, from: nil), origin = clip.convert(start, from: nil)
+                let next = bounds.offsetBy(dx: origin.x-delta.x, dy: origin.y-delta.y)
+                clip.scroll(to: clip.constrainBoundsRect(next).origin); return true
+            }
+            if event.type == .leftMouseUp { panStart = nil; NSCursor.openHand.set(); return true }
+        }
         if event.type == .leftMouseDown || event.type == .keyDown {
             selectionAnchor = nil
             draggingText = false

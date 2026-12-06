@@ -11,8 +11,6 @@ struct WorkspaceView: View {
     @State private var inspectorWidth: CGFloat = 330
     var body: some View {
         VStack(spacing: 0) {
-            WorkspaceToolbar(pdf: pdf)
-            if pdf.mode != .read { EditingRibbon(pdf: pdf) }
             GeometryReader { geometry in
                 let divider = WorkspaceDivider.thickness
                 let remaining = geometry.size.width - 320
@@ -21,27 +19,47 @@ struct WorkspaceView: View {
                 let right = pdf.inspectorVisible ? min(inspectorWidth, max(280, remaining - left)) : 0
                 HStack(spacing: 0) {
                     if pdf.sidebarVisible {
-                        SidebarView(pdf: pdf).frame(width: left)
-                        paneDivider(left: true, width: left, maximum: remaining - right) { width in
-                            sidebarWidth = width
-                            if pdf.inspectorVisible { inspectorWidth = right }
-                        }
+                        SidebarView(pdf: pdf).frame(width: left).transition(.move(edge: .leading).combined(with: .opacity))
+                        Color.clear.frame(width: divider)
                     }
-                    canvas.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Group {
+                        if let secondary = pdf.secondary {
+                            if pdf.presentation.splitAxis == .horizontal {
+                                HSplitView { viewport(pdf.primary); viewport(secondary) }
+                            } else { VSplitView { viewport(pdf.primary); viewport(secondary) } }
+                        } else { viewport(pdf.primary) }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     if pdf.inspectorVisible {
-                        paneDivider(left: false, width: right, maximum: remaining - left) { width in
-                            inspectorWidth = width
-                            if pdf.sidebarVisible { sidebarWidth = left }
-                        }
-                        AgentPanel(agent: agent).frame(width: right)
+                        Color.clear.frame(width: divider)
+                        AgentPanel(agent: agent).frame(width: right).transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .overlay(alignment: .leading) {
+                    if pdf.sidebarVisible {
+                        paneDivider(left: true, width: left, maximum: remaining - right) { sidebarWidth = $0 }
+                            .offset(x: left - 3.5)
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if pdf.inspectorVisible {
+                        paneDivider(left: false, width: right, maximum: remaining - left) { inspectorWidth = $0 }
+                            .offset(x: 3.5 - right)
                     }
                 }
             }
         }
-        .ignoresSafeArea(.container, edges: .top)
-        .tint(.indigo)
+        .overlay {
+            if pdf.presentation.palette {
+                GeometryReader { g in
+                    ZStack(alignment: .top) {
+                        Color.black.opacity(0.08).onTapGesture { pdf.presentation.palette = false; pdf.focusCanvas() }
+                        CommandPalette(pdf: pdf).frame(width: min(560, g.size.width-48)).padding(.top, g.size.height*0.20)
+                    }
+                }
+            }
+        }
+        .tint(DesignTokens.accentPrimary)
         .onChange(of: pdf.mode) { _, mode in
-            pdf.view.finishInline(); pdf.select(nil); pdf.tool = .pointer
             if mode == .pages { pdf.sidebarVisible = true; pdf.sidebar = .pages }
         }
         .dropDestination(for: URL.self) { urls, _ in
@@ -52,7 +70,7 @@ struct WorkspaceView: View {
             return true
         }
         .alert("NovaPDF", isPresented: Binding(get: { pdf.error != nil }, set: { if !$0 { pdf.error = nil } })) {
-            Button("OK") { pdf.error = nil }
+            Button("好") { pdf.error = nil }
         } message: { Text(pdf.error ?? "") }
         .sheet(item: $pdf.sheet) { kind in EditorSheetView(kind: kind, pdf: pdf) }
         .sheet(item: $pdf.draft) { draft in NoteEditor(pdf: pdf, draft: draft) }
@@ -60,8 +78,8 @@ struct WorkspaceView: View {
     private func paneDivider(left: Bool, width: CGFloat, maximum: CGFloat,
                              update: @escaping (CGFloat) -> Void) -> some View {
         let resize: (CGFloat) -> Void = { update(max(left ? 160 : 280, min(maximum, $0))) }
-        return WorkspaceDivider(width: width, direction: left ? 1 : -1, resize: resize)
-            .frame(width: WorkspaceDivider.thickness)
+        return WorkspaceDivider(width: width, direction: left ? 1 : -1, resize: resize, reset: { update(left ? 210 : 330) })
+            .frame(width: 8)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(left ? "导航栏宽度" : "助手宽度")
             .accessibilityValue("\(Int(width)) 点")
@@ -73,14 +91,18 @@ struct WorkspaceView: View {
                 }
             }
     }
-    private var canvas: some View {
-        ZStack {
-            PDFCanvas(pdf: pdf, dark: scheme == .dark)
+    private func viewport(_ reader: ReadingView) -> some View {
+        let active = reader === pdf.view
+        return ZStack {
+            PDFCanvas(pdf: pdf, reader: reader)
                 .accessibilityLabel("PDF 文档")
             if pdf.isLocked {
                 UnlockOverlay(pdf: pdf)
             }
-            VStack(spacing: 8) {
+            if active { VStack(spacing: 8) {
+                if pdf.mode != .read {
+                    ToolIsland(pdf: pdf).frame(maxWidth: pdf.mode == .edit && (pdf.inline != nil || pdf.selected?.type == "FreeText") ? 760 : (pdf.mode == .pages ? 250 : 350))
+                }
                 if let hint = pdf.tool.hint {
                     Button(hint + "  ×") { pdf.view.finishInline(); pdf.tool = .pointer }.buttonStyle(.bordered)
                 }
@@ -94,18 +116,37 @@ struct WorkspaceView: View {
                 } else if agent.busy {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
-                        Text(agent.liveAction.isEmpty ? "DeepSeek 正在处理…" : agent.liveAction).font(.callout)
+                        Text(agent.liveAction.isEmpty ? "文档助手正在处理…" : agent.liveAction).font(.callout)
                         Button("停止") { agent.stop() }.buttonStyle(.bordered)
                     }.modifier(FloatingBar())
-                } else if !pdf.query.isEmpty {
-                    HStack {
-                        Text(pdf.matches.isEmpty ? "没有匹配项" : "\(pdf.matchIndex + 1) / \(pdf.matches.count) 个匹配项")
-                        IconButton("chevron.up", "上一个匹配项") { pdf.nextMatch(-1) }
-                        IconButton("chevron.down", "下一个匹配项") { pdf.nextMatch(1) }
-                    }.font(.caption.monospacedDigit()).modifier(FloatingBar())
                 }
-            }.padding(12)
+            }.padding(12) }
         }
+        .overlay(alignment: .topTrailing) {
+            if active, pdf.showSearch { FindPanel(pdf: pdf).padding(12) }
+            else if active, let draft = pdf.presentation.preview { LiveInspector(draft: draft, pdf: pdf).padding(.top, 56).padding(.trailing, 12) }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if pdf.presentation.theme != .crisp, let page = reader.currentPage,
+               reader.themeLayer.complexPages.contains(pdf.session.record(for: page).id) {
+                let id = pdf.session.record(for: page).id
+                Button(reader.themeLayer.isForced(id) ? "此页已手动调色 · 恢复原色" : "此页含复杂图像已保持原色 · 切换反色") {
+                    reader.themeLayer.toggle(id); reader.refreshAdornments()
+                }.font(.caption).padding(8)
+            }
+        }
+        .overlay {
+            if active, let region = pdf.presentation.selectedRegion {
+                GeometryReader { g in
+                    let width = min(pdf.presentation.answer == nil ? 320.0 : 340, max(1,g.size.width-12))
+                    SelectionCard(region: region, pdf: pdf, agent: agent).frame(width: width)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)).shadow(radius: 4)
+                        .modifier(SelectionPlacement(anchor: region.anchor, available: g.size))
+                }
+
+            }
+        }
+        .overlay { if active && pdf.secondary != nil { Rectangle().strokeBorder(DesignTokens.focusRing.opacity(0.48)).allowsHitTesting(false) } }
         .overlay {
             if !agent.liveAction.isEmpty {
                 Rectangle().strokeBorder(Color.indigo.opacity(breathing ? 0.85 : 0.35), lineWidth: 1.5)
@@ -118,12 +159,16 @@ struct WorkspaceView: View {
 }
 struct PDFCanvas: NSViewRepresentable {
     let pdf: PDFController
-    let dark: Bool
-    func makeNSView(context: Context) -> PDFView { pdf.view }
+    let reader: ReadingView
+    func makeNSView(context: Context) -> PDFView { reader }
     func updateNSView(_ view: PDFView, context: Context) {
-        view.backgroundColor = dark ? NSColor(srgbRed: 22/255, green: 23/255, blue: 26/255, alpha: 1)
-            : NSColor(srgbRed: 236/255, green: 238/255, blue: 242/255, alpha: 1)
+        let desk = DesignTokens.canvasDesk(pdf.presentation.theme)
+        if view.backgroundColor != desk {
+            view.backgroundColor = desk
+            reader.refreshAdornments()
+        }
     }
+
 }
 struct IconButton: View {
     let symbol: String

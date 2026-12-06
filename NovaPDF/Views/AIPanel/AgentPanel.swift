@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AgentPanel: View {
+    @AppStorage("apiModel") private var model = APISettings.models[0]
     @Bindable var agent: AgentSession
     @State private var isPinned = true
     @FocusState private var composing: Bool
@@ -8,12 +9,12 @@ struct AgentPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "sparkles").foregroundStyle(.indigo).font(.system(size: 15, weight: .medium))
-                Text("DeepSeek").font(.headline)
+                VStack(alignment: .leading, spacing: 2) { Text("文档助手").font(.headline); Text(model).font(DesignTokens.metric).foregroundStyle(.secondary) }
                 Spacer()
                 IconButton("square.and.pencil", "新对话") { agent.reset() }
                     .disabled(agent.rows.isEmpty && !agent.busy && agent.notice == nil)
                 IconButton("gearshape", "连接设置") { (NSApp.delegate as? ApplicationDelegate)?.showSettings() }
-                IconButton("sidebar.right", "收起助手") { withAnimation(.easeOut(duration: 0.2)) { agent.pdf.inspectorVisible = false } }
+                IconButton("sidebar.right", "收起助手") { agent.pdf.togglePanel(assistant: true) }
             }.padding(16)
             hairline
             if agent.rows.isEmpty {
@@ -21,7 +22,7 @@ struct AgentPanel: View {
                 VStack(spacing: 12) {
                     Image(systemName: "doc.text.magnifyingglass").font(.system(size: 28, weight: .light))
                         .foregroundStyle(.indigo).accessibilityHidden(true)
-                    Text("DeepSeek 文档助手").font(.system(size: 20, weight: .semibold))
+                    Text("文档助手").font(.system(size: 20, weight: .semibold))
                     Text("查找段落、修改文字，或一起审阅这份文档。")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth:.infinity).multilineTextAlignment(.center).padding(24)
@@ -73,8 +74,13 @@ struct AgentPanel: View {
                     }
                 }.disabled(agent.busy)
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("询问这份文档…", text: $agent.input)
-                        .textFieldStyle(.plain).focused($composing).onSubmit { agent.send(agent.input) }
+                    AssistantComposer(text: $agent.input) { agent.send(agent.input) }
+                        .overlay(alignment: .topLeading) {
+                            if agent.input.isEmpty {
+                                Text("询问这份文档…").foregroundStyle(.secondary).font(DesignTokens.body)
+                                    .padding(.top, 4).padding(.leading, 6).allowsHitTesting(false)
+                            }
+                        }
                     HStack {
                         HStack(spacing:0) {
                             ForEach([false,true],id:\.self) { deep in
@@ -104,7 +110,7 @@ private struct MessageView: View {
     @State private var expanded = false
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(row.isUser ? "你" : "DeepSeek", systemImage: row.isUser ? "person.crop.circle" : "sparkles")
+            Label(row.isUser ? "你" : "文档助手", systemImage: row.isUser ? "person.crop.circle" : "sparkles")
                 .font(.caption.weight(.semibold)).foregroundStyle(row.isUser ? Color.secondary : .indigo)
             if !row.thinking.isEmpty {
                 DisclosureGroup("思考过程", isExpanded: $expanded) {

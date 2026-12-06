@@ -95,3 +95,27 @@ extension DocumentIOTests {
         XCTAssertTrue(try restored.page(2).annotations.contains { $0.contents == "保留" })
     }
 }
+
+extension DocumentIOTests {
+    @MainActor func testSaveRebasesEditedAndUntitledPagesWithoutChangingIdentity() async throws {
+        let doc = WorkspaceDocument()
+        let output = DocumentFixture.url()
+        defer { doc.close(); try? FileManager.default.removeItem(at: output) }
+        doc.makeWindowControllers()
+        let pdf = try XCTUnwrap((doc.windowControllers.first as? WorkspaceWindow)?.pdf)
+        let page = try pdf.page(2)
+        _ = try pdf.note(on: page, at: .zero, text: "备注", type: .text)
+        let record = pdf.session.record(for: page)
+        let revision = record.revision
+        try await doc.save(to: output, ofType: "PDF 文档", for: .saveAsOperation)
+        guard case let .file(lease, index) = pdf.session.source(for: page) else { return XCTFail("尚未切换至磁盘") }
+        XCTAssertEqual(index, 1)
+        XCTAssertEqual(pdf.session.record(for: page).id, record.id)
+        XCTAssertEqual(record.revision, revision)
+        try pdf.organize("move", numbers: [2], destination: 1)
+        try await doc.save(to: output, ofType: "PDF 文档", for: .saveOperation)
+        guard case let .file(next, 0) = pdf.session.searchSource(at: 0) else { return XCTFail("页序错误") }
+        XCTAssertFalse(next === lease)
+        XCTAssertEqual(PDFDocument(url: next.url)?.page(at: 0)?.annotations.first?.contents, "备注")
+    }
+}

@@ -15,11 +15,14 @@ enum DocumentDelta {
     }
 }
 
-/// A page keeps its identity through moves, deletion and undo. Original source
-/// indices are immutable; newly inserted or changed pages use a single-page snapshot.
+/// Identity survives moves and undo. Source indices describe the last saved generation.
 @MainActor @Observable final class PageRecord: NSObject {
     let id = UUID()
-    let sourceIndex: Int?
+    var sourceIndex: Int?
+    // A visible sidebar cell may still own the latest image after NSCache evicts it.
+    @ObservationIgnored weak var displayedPreview: NSImage?
+    @ObservationIgnored var previewRevision: Int?
+    var baselineRevision = 0
     var revision = 0
     init(sourceIndex: Int?) { self.sourceIndex = sourceIndex }
 }
@@ -28,7 +31,7 @@ enum DocumentDelta {
     let id = UUID()
     var orderRevision = 0
     let document: PDFDocument
-    let lease: SnapshotLease?
+    private(set) var lease: SnapshotLease?
     let annotations = AnnotationRegistry()
     let previews = ThumbnailPool()
     let searchWorker = PageWorker()
@@ -57,7 +60,7 @@ enum DocumentDelta {
             for page in before { _ = record(for: page) }
             originalOrder = false
         }
-        annotations.willReorder(in: document)
+        annotations.willReorder(in: document, lease: lease)
     }
 
     func commit(_ delta: DocumentDelta) {
@@ -79,9 +82,22 @@ enum DocumentDelta {
         }
     }
 
+    func rotateSnapshot(_ snapshot: SnapshotLease) {
+        // Removed pages can still be retained by UndoManager. They have no
+        // source in this generation until restored and saved again.
+        for record in records.objectEnumerator()?.allObjects as? [PageRecord] ?? [] { record.sourceIndex = nil }
+        for (index, record) in slots {
+            record.sourceIndex = index
+            record.baselineRevision = record.revision
+        }
+        originalOrder = true
+        lease = snapshot
+        annotations.rebase()
+    }
+
     func searchSource(at index: Int) -> PageSource? {
         guard (0..<document.pageCount).contains(index) else { return nil }
-        if let lease, !document.isEncrypted, (slots[index]?.revision ?? 0) == 0,
+        if let lease, !document.isEncrypted, slots[index]?.revision == slots[index]?.baselineRevision,
            let original = slots[index]?.sourceIndex ?? (originalOrder ? index : nil) {
             return .file(lease, original)
         }
@@ -90,7 +106,7 @@ enum DocumentDelta {
 
     func source(for page: PDFPage) -> PageSource? {
         let record = record(for: page)
-        if let lease, let index = record.sourceIndex, record.revision == 0, !document.isEncrypted {
+        if let lease, let index = record.sourceIndex, record.revision == record.baselineRevision, !document.isEncrypted {
             return .file(lease, index)
         }
         return page.dataRepresentation.map(PageSource.memory)

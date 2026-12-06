@@ -6,7 +6,7 @@ enum DocumentFixture {
         FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("pdf")
     }
 
-    static func write(to url: URL, pages: Int) throws {
+    static func write(to url: URL, pages: Int, annotations: (Int) -> String = { _ in "" }) throws {
         let output = try FileHandle(forWritingTo: createFile(at: url))
         defer { try? output.close() }
         var offsets = [Int](repeating: 0, count: 4 + pages * 2)
@@ -31,7 +31,9 @@ enum DocumentFixture {
             let content = [40, 320].map {
                 "BT /F 11 Tf 15 TL \($0) 735 Td (Page \(i + 1)) Tj T*\n\(lines)\nET\n"
             }.joined()
-            try object(id, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 3 0 R >> >> /Contents \(id + 1) 0 R >>")
+            let additions = annotations(i)
+            let entries = additions.isEmpty ? "" : " " + additions
+            try object(id, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]\(entries) /Resources << /Font << /F 3 0 R >> >> /Contents \(id + 1) 0 R >>")
             try object(id + 1, "<< /Length \(content.utf8.count) >>\nstream\n\(content)endstream")
         }
         let xref = position

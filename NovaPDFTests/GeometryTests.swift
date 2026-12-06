@@ -103,3 +103,23 @@ extension GeometryTests {
         }
     }
 }
+
+extension GeometryTests {
+    @MainActor func testRotatedDecorationsUseDisplayedTopAndBottom() throws {
+        let pdf = PDFController(document: FieldGuide.make(), name: "旋转", undo: UndoManager())
+        let page = try pdf.page(1)
+        page.setBounds(CGRect(x: -20, y: -30, width: 500, height: 460), for: .mediaBox)
+        page.setBounds(CGRect(x: -10, y: -15, width: 400, height: 320), for: .cropBox)
+        for angle in [90, 180, 270] {
+            page.rotation = angle
+            let g = try PageGeometryEngine(page)
+            var style = Decoration()
+            style.header = "页眉"
+            let items = try pdf.decorations(style, role: "folio", page: page, number: 1)
+            XCTAssertEqual(items[0].bounds.applying(g.toDisplay).midX, g.displayedSize.width / 2, accuracy: 0.01)
+            XCTAssertEqual(items[0].bounds.applying(g.toDisplay).maxY, g.displayedSize.height - 10, accuracy: 0.01)
+            XCTAssertEqual(items[1].bounds.applying(g.toDisplay).minY, 10, accuracy: 0.01)
+            XCTAssertEqual(try pdf.decorations(style, role: "watermark", page: page, number: 1).first?.bounds, g.crop)
+        }
+    }
+}

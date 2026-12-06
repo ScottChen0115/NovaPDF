@@ -8,7 +8,6 @@ struct EditorSheetView: View {
     var body: some View {
         switch kind {
         case .signature: SignatureSheet(pdf: pdf)
-        case .watermark, .folio: DecorationSheet(pdf: pdf, kind: kind)
         case .ocr: OCRSheet(pdf: pdf)
         case .goToPage: GoToPageSheet(pdf: pdf)
         case .clearPage, .deletePages:
@@ -31,76 +30,6 @@ struct EditorSheetView: View {
                     }
                 }
             }.padding(24).frame(minWidth: 320)
-        }
-    }
-}
-private struct DecorationSheet: View {
-    let pdf: PDFController, kind: EditorSheet
-    @State private var style = Decoration()
-    @State private var first = 1
-    @State private var last = 1
-    @Environment(\.dismiss) private var dismiss
-    private var role: String { kind == .watermark ? "watermark" : "folio" }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(kind == .watermark ? "文档水印" : "页眉与页脚").font(.title3.bold())
-            Form {
-                if kind == .watermark {
-                    TextField("水印文字", text: $style.text)
-                    Toggle("平铺整页", isOn: $style.tiled)
-                    LabeledContent("不透明度") {
-                        Slider(value: $style.opacity, in: 0.02...1)
-                        Text("\(Int(style.opacity*100))%").monospacedDigit()
-                    }
-                    LabeledContent("旋转角度") {
-                        Slider(value: $style.rotation, in: -180...180)
-                        Text("\(Int(style.rotation))°").monospacedDigit()
-                    }
-                } else {
-                    TextField("页眉", text: $style.header)
-                    TextField("页脚", text: $style.footer)
-                    Text("使用 {page} 表示页码，{total} 表示总页数。").font(.caption).foregroundStyle(.secondary)
-                }
-                ColorPicker(
-                    "文字颜色",
-                    selection: Binding(
-                        get: { Color(nsColor: style.color) },
-                        set: { c in
-                            if let rgb = NSColor(c).usingColorSpace(.sRGB) {
-                                style.red = rgb.redComponent
-                                style.green = rgb.greenComponent
-                                style.blue = rgb.blueComponent
-                            }
-                        }), supportsOpacity: false)
-                LabeledContent("页面范围") {
-                    TextField("起始页", value: $first, format: .number).frame(width: 52)
-                    Text("至")
-                    TextField("结束页", value: $last, format: .number).frame(width: 52)
-                }
-            }
-            HStack {
-                Button("移除", role: .destructive) { apply(true) }
-                Spacer()
-                Button("取消") { dismiss() }
-                Button("应用") { apply(false) }.keyboardShortcut(.defaultAction)
-            }
-        }.padding(24).frame(width: 440).onAppear {
-            last = pdf.count
-            if let a = (try? pdf.page(pdf.pageNumber))?.annotations.first(where: { $0.novaRole == role }),
-                let saved = Decoration.read(a)
-            {
-                style = saved
-            }
-        }
-    }
-    private func apply(_ remove: Bool) {
-        do {
-            guard first <= last else { throw WorkspaceError("起始页不能大于结束页。") }
-            try pdf.applyDecoration(style, role: role, range: first...last, remove: remove)
-            dismiss()
-        } catch {
-            dismiss()
-            pdf.error = error.localizedDescription
         }
     }
 }

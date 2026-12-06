@@ -2,7 +2,14 @@ import PDFKit
 import SwiftUI
 
 @MainActor final class ReadingView: PDFView {
+    var routedModifiers: NSEvent.ModifierFlags?
+    var handHeld = false
+    var panStart: (CGPoint, CGRect)?
+    func releaseHand() { if handHeld { NSCursor.arrow.set() }; handHeld = false; panStart = nil }
+    let themeLayer = ViewportTheme()
     weak var owner: PDFController?
+    private var needsInitialPosition = true
+    private var positioning: Task<Void, Never>?
     private var hoverTracking: NSTrackingArea?
     private var lastHoverTime: TimeInterval = -.infinity
     private lazy var pointerClick: NSClickGestureRecognizer = {
@@ -11,6 +18,7 @@ import SwiftUI
         click.delegate = self
         return click
     }()
+    let themeSurface = ThemeSurface()
     let overlay = PageAdornments()
     var mini: NSHostingView<AnnotationBar>?
     private weak var barItem: PDFAnnotation?
@@ -33,6 +41,8 @@ import SwiftUI
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        positioning?.cancel(); positioning = nil
+        needsInitialPosition = true
         removeGestureRecognizer(pointerClick)
         NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
         endErase()
@@ -46,6 +56,12 @@ import SwiftUI
         window.acceptsMouseMovedEvents = true
         overlay.reader = self
         if overlay.superview == nil { addSubview(overlay, positioned: .above, relativeTo: nil) }
+        if themeSurface.superview == nil {
+            themeSurface.wantsLayer = true
+            addSubview(themeSurface, positioned: .below, relativeTo: overlay)
+        }
+        themeSurface.frame = bounds
+        themeSurface.autoresizingMask = [.width, .height]
         overlay.frame = bounds
         overlay.autoresizingMask = [.width, .height]
         if let clip = documentView?.enclosingScrollView?.contentView {
@@ -53,7 +69,10 @@ import SwiftUI
             NotificationCenter.default.addObserver(
                 self, selector: #selector(refreshAdornments), name: NSView.boundsDidChangeNotification, object: clip)
         }
+        NotificationCenter.default.removeObserver(self, name: .PDFViewVisiblePagesChanged, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshAdornments), name: .PDFViewVisiblePagesChanged, object: self)
         addGestureRecognizer(pointerClick)
+        refreshAdornments()
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -91,8 +110,9 @@ import SwiftUI
         guard !(target is NSScroller), let page = page(for: local, nearest: false) else { return target }
         let p = convert(local, to: page)
         if let type = NSApp.currentEvent?.type, [.scrollWheel, .magnify, .rotate, .swipe].contains(type) { return target }
-        if owner.tool != .pointer { return self }
-        if ["Link", "Widget"].contains(page.annotation(at: p)?.type ?? "") { return target }
+        if handHeld || owner.tool != .pointer { return self }
+        if !((routedModifiers ?? NSApp.currentEvent?.modifierFlags ?? []).contains(.option)),
+           nativeControl(on: page, at: p) != nil { return target }
         if hit(page, p) != nil { return self }
         if NSApp.currentEvent?.type == .rightMouseDown, currentSelection != nil { return self }
         if let selected = owner.selected, selected.type == "Stamp", selected.page === page,
@@ -123,9 +143,24 @@ import SwiftUI
     }
     override func layout() {
         super.layout()
+        if needsInitialPosition, positioning == nil, window != nil, bounds.width > 16, bounds.height > 16 {
+            positioning = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                positioning = nil
+                guard window != nil, let document, !document.isLocked else { return }
+                needsInitialPosition = false
+                // PDFKit can attach a zero-sized clip before SwiftUI negotiates the first frame.
+                if visiblePages.isEmpty, let page = currentPage ?? document.page(at: 0) {
+                    layoutDocumentView()
+                    go(to: page)
+                }
+                refreshAdornments()
+            }
+        }
         refreshAdornments()
     }
     @objc func refreshAdornments() {
+        if let owner { themeLayer.schedule(in: self, pdf: owner) }
         overlay.needsDisplay = true
         guard let owner, let item = owner.selected, let page = item.page, page.annotations.contains(item),
             owner.inline == nil
@@ -156,6 +191,12 @@ import SwiftUI
             x: max(4, min(bounds.width - size.width - 4, rect.midX - size.width / 2)),
             y: max(4, min(bounds.height - size.height - 4, y)), width: size.width, height: size.height)
     }
+    func nativeControl(on page: PDFPage, at point: CGPoint) -> PDFAnnotation? {
+        page.annotations.reversed().first {
+            $0.shouldDisplay && ["Link", "Widget"].contains($0.type ?? "") && $0.bounds.contains(point)
+        }
+    }
+
     func hit(_ page: PDFPage, _ point: CGPoint) -> PDFAnnotation? {
         if let item = page.annotation(at: point), item.isEditableObject, !item.isPageDecoration { return item }
         return page.annotations.reversed().first {

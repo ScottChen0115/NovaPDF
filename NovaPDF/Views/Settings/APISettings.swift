@@ -20,7 +20,7 @@ struct SettingsView: View {
     private var modelID: String { model == "自定义" ? custom : model }
     var body: some View {
         Form {
-            Section("DeepSeek 连接") {
+            Section("模型连接") {
                 TextField("接口地址", text: $base)
                     .onChange(of: base) { _, _ in loadKey() }
                 Picker("模型", selection: $model) {

@@ -25,7 +25,7 @@ enum CanvasTool: String {
     }
 }
 enum EditorSheet: String, Identifiable {
-    case signature, watermark, folio, ocr, deletePages, clearPage, goToPage
+    case signature, ocr, deletePages, clearPage, goToPage
     var id: Self { self }
 }
 struct TextFormat: Equatable {

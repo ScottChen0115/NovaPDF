@@ -1,10 +1,11 @@
 import SwiftUI
 
 struct WorkspaceDivider: NSViewRepresentable {
-    static let thickness: CGFloat = 12
+    static let thickness: CGFloat = 1
     let width: CGFloat
     let direction: CGFloat
     let resize: (CGFloat) -> Void
+    var reset: () -> Void = {}
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -14,6 +15,7 @@ struct WorkspaceDivider: NSViewRepresentable {
         handle.paneWidth = width
         handle.direction = direction
         handle.resize = resize
+        handle.reset = reset
         handle.dark = scheme == .dark
         handle.highContrast = contrast == .increased
         handle.toolTip = direction > 0 ? "左右拖动以调整导航栏宽度" : "左右拖动以调整助手宽度"
@@ -27,8 +29,10 @@ final class DividerHandle: NSView {
     var resize: ((CGFloat) -> Void)?
     var dark = false
     var highContrast = false
+    var reset: (() -> Void)?
+    private var dwell: Task<Void, Never>?
     private var drag: (x: CGFloat, width: CGFloat)?
-    private var hovered = false
+    private let glow = CALayer()
     private var tracking: NSTrackingArea?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -47,10 +51,50 @@ final class DividerHandle: NSView {
         tracking = area
     }
 
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dwell?.cancel()
+        guard window != nil else { glow.removeFromSuperlayer(); return }
+        wantsLayer = true
+        glow.opacity = 0
+        layer?.addSublayer(glow)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glow.frame = CGRect(x: floor(bounds.midX), y: 0, width: 1, height: bounds.height)
+        CATransaction.commit()
+    }
+
+    private func emphasize(_ active: Bool) {
+        let from = glow.presentation()?.opacity ?? glow.opacity
+        glow.backgroundColor = (dark ? NSColor(srgbRed: 0.72, green: 0.72, blue: 1, alpha: 1)
+                                     : NSColor(srgbRed: 0.25, green: 0.25, blue: 0.64, alpha: 1)).cgColor
+        let target: Float = active ? 1 : 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glow.opacity = target
+        CATransaction.commit()
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = from; fade.toValue = target; fade.duration = 0.10
+        glow.add(fade, forKey: "hover")
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        dwell?.cancel()
+        dwell = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            if !Task.isCancelled { self?.emphasize(true) }
+        }
+    }
+    override func mouseExited(with event: NSEvent) { dwell?.cancel(); emphasize(false) }
 
     override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 { drag = nil; reset?(); return }
         drag = (event.locationInWindow.x, paneWidth)
         needsDisplay = true
     }
@@ -65,17 +109,12 @@ final class DividerHandle: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor(srgbRed: dark ? 0.14 : 0.93, green: dark ? 0.15 : 0.94, blue: dark ? 0.17 : 0.95, alpha: 1).setFill()
-        bounds.fill()
-        let active = hovered || drag != nil
+        let active = drag != nil
         let shade: CGFloat = dark ? (highContrast ? 0.92 : 0.65) : (highContrast ? 0.19 : 0.43)
         let ink = active ? (dark ? NSColor(srgbRed: 0.72, green: 0.72, blue: 1, alpha: 1)
                                   : NSColor(srgbRed: 0.25, green: 0.25, blue: 0.64, alpha: 1))
                          : NSColor(srgbRed: shade, green: shade, blue: shade, alpha: 1)
         ink.setFill()
-        let line: CGFloat = active || highContrast ? 2 : 1
-        NSRect(x: floor(bounds.midX - line / 2), y: bounds.minY, width: line, height: bounds.height).fill()
-        let grip = NSRect(x: bounds.midX - 2, y: bounds.midY - 15, width: 4, height: 30)
-        NSBezierPath(roundedRect: grip, xRadius: 2, yRadius: 2).fill()
+        NSRect(x: floor(bounds.midX), y: bounds.minY, width: 1, height: bounds.height).fill()
     }
 }
