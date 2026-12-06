@@ -42,11 +42,17 @@ import PDFKit
     }
     private func appearanceMenu() -> NSMenu {
         let menu = NSMenu()
-        for (title, key) in [("放大","in"),("缩小","out"),("实际大小","actual"),("适应宽度","width"),("适应页面","fit"),
-                             ("单页","single"),("连续","continuous"),("双页","two")] + PaperTheme.allCases.map({ ($0.rawValue,$0.rawValue) }) {
-            let item = menu.addItem(withTitle: title, action: #selector(appearance(_:)), keyEquivalent: "")
-            item.target = self; item.representedObject = key; item.state = pdf.presentation.theme.rawValue == key ? .on : .off
+        func addGroup(_ entries: [(String, String)]) {
+            for (title, key) in entries {
+                let item = menu.addItem(withTitle: title, action: #selector(appearance(_:)), keyEquivalent: "")
+                item.target = self; item.representedObject = key; item.state = pdf.presentation.theme.rawValue == key ? .on : .off
+            }
         }
+        addGroup([("放大", "in"), ("缩小", "out"), ("实际大小", "actual"), ("适应宽度", "width"), ("适应页面", "fit")])
+        menu.addItem(.separator())
+        addGroup([("单页", "single"), ("连续", "continuous"), ("双页", "two")])
+        menu.addItem(.separator())
+        addGroup(PaperTheme.allCases.map { ($0.rawValue, $0.rawValue) })
         return menu
     }
     @objc private func appearance(_ sender: NSMenuItem) {

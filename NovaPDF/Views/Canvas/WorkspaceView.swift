@@ -23,7 +23,9 @@ struct WorkspaceView: View {
                         Color.clear.frame(width: divider)
                     }
                     Group {
-                        if let secondary = pdf.secondary {
+                        if pdf.presentation.pageStudio {
+                            PageStudioView(pdf: pdf)
+                        } else if let secondary = pdf.secondary {
                             if pdf.presentation.splitAxis == .horizontal {
                                 HSplitView { viewport(pdf.primary); viewport(secondary) }
                             } else { VSplitView { viewport(pdf.primary); viewport(secondary) } }
@@ -61,6 +63,7 @@ struct WorkspaceView: View {
         .tint(DesignTokens.accentPrimary)
         .onChange(of: pdf.mode) { _, mode in
             if mode == .pages { pdf.sidebarVisible = true; pdf.sidebar = .pages }
+            else { pdf.presentation.pageStudio = false }
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first, url.isFileURL, url.pathExtension.lowercased() == "pdf" else { return false }
@@ -101,10 +104,15 @@ struct WorkspaceView: View {
             }
             if active { VStack(spacing: 8) {
                 if pdf.mode != .read {
-                    ToolIsland(pdf: pdf).frame(maxWidth: pdf.mode == .edit && (pdf.inline != nil || pdf.selected?.type == "FreeText") ? 760 : (pdf.mode == .pages ? 250 : 350))
+                    ToolIsland(pdf: pdf).frame(maxWidth: pdf.mode == .edit && (pdf.inline != nil || pdf.selected?.type == "FreeText") ? 820 : (pdf.mode == .pages ? 390 : 490))
                 }
                 if let hint = pdf.tool.hint {
-                    Button(hint + "  ×") { pdf.view.finishInline(); pdf.tool = .pointer }.buttonStyle(.bordered)
+                    Button { pdf.view.finishInline(); pdf.tool = .pointer } label: {
+                        HStack(spacing: 6) {
+                            Text(hint).font(.caption.weight(.medium))
+                            Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                    }.buttonStyle(.plain).modifier(FloatingBar())
                 }
                 Spacer()
                 if let progress = pdf.exportProgress {
@@ -119,6 +127,13 @@ struct WorkspaceView: View {
                         Text(agent.liveAction.isEmpty ? "文档助手正在处理…" : agent.liveAction).font(.callout)
                         Button("停止") { agent.stop() }.buttonStyle(.bordered)
                     }.modifier(FloatingBar())
+                } else if pdf.pendingRedactionCount > 0 {
+                    HStack(spacing: 10) {
+                        Image(systemName: "eye.slash.fill").foregroundStyle(.red)
+                        Text("已标记 \(pdf.pendingRedactionCount) 处待真脱敏区域 · 普通保存仍保留底层原文").font(.caption)
+                        Button("导出真脱敏副本") { pdf.exportRedactedCopy() }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                    }.modifier(FloatingBar())
                 }
             }.padding(12) }
         }
@@ -130,9 +145,14 @@ struct WorkspaceView: View {
             if pdf.presentation.theme != .crisp, let page = reader.currentPage,
                reader.themeLayer.complexPages.contains(pdf.session.record(for: page).id) {
                 let id = pdf.session.record(for: page).id
-                Button(reader.themeLayer.isForced(id) ? "此页已手动调色 · 恢复原色" : "此页含复杂图像已保持原色 · 切换反色") {
+                Button {
                     reader.themeLayer.toggle(id); reader.refreshAdornments()
-                }.font(.caption).padding(8)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "photo.on.rectangle.angled").font(.caption2)
+                        Text(reader.themeLayer.isForced(id) ? "此页已手动调色 · 恢复原色" : "此页含复杂图像已保持原色 · 切换反色").font(.caption)
+                    }
+                }.buttonStyle(.plain).modifier(FloatingBar()).padding(12)
             }
         }
         .overlay {

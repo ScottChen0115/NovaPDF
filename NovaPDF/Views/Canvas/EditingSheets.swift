@@ -10,6 +10,8 @@ struct EditorSheetView: View {
         case .signature: SignatureSheet(pdf: pdf)
         case .ocr: OCRSheet(pdf: pdf)
         case .goToPage: GoToPageSheet(pdf: pdf)
+        case .crop: CropSheet(pdf: pdf)
+        case .split: SplitSheet(pdf: pdf)
         case .clearPage, .deletePages:
             VStack(alignment: .leading, spacing: 18) {
                 Text(kind == .clearPage ? "清空第 \(pdf.pageNumber) 页的批注？" : "删除选中的 \(pdf.selectedNumbers.count) 页？").font(
@@ -37,18 +39,66 @@ private struct SignatureSheet: View {
     let pdf: PDFController
     @Environment(\.dismiss) private var dismiss
     @State private var mode = 0
+    @State private var preset: StampPreset = .reviewed
     @State private var seal = "已审阅"
+    @State private var approver = ""
+    @State private var includeDate = true
+    @State private var circular = false
+    @State private var saveToVault = true
+    @State private var saved: [SavedSignature] = []
     @State private var strokes: [[CGPoint]] = []
     @State private var drawing: [CGPoint] = []
-    private let pad = CGSize(width: 360, height: 136)
+    private let pad = CGSize(width: 380, height: 136)
+
+    private var subtitleText: String {
+        var parts = [String]()
+        let cleanApprover = approver.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanApprover.isEmpty { parts.append(cleanApprover) }
+        if includeDate {
+            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+            parts.append(f.string(from: Date()))
+        }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("签名与印章").font(.title3.bold())
+            Text("外观签章用于直观批示与视觉署名，不等同于密码学数字证书签名。")
+                .font(.caption).foregroundStyle(.secondary)
             Picker("类型", selection: $mode) {
                 Text("手写签名").tag(0)
-                Text("文字印章").tag(1)
+                Text("专业印章").tag(1)
             }.pickerStyle(.segmented).labelsHidden()
             if mode == 0 {
+                if !saved.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(saved) { item in
+                                HStack(spacing: 6) {
+                                    Button {
+                                        pdf.attempt {
+                                            let img = try SignatureVault.renderSignature(item.cgStrokes, size: item.canvasSize)
+                                            _ = try pdf.placeImage(img, size: CGSize(width: item.canvasSize.width * 0.55,
+                                                                                     height: item.canvasSize.height * 0.55))
+                                        }
+                                        dismiss()
+                                    } label: {
+                                        Text(item.label).font(.caption.weight(.medium))
+                                    }.buttonStyle(.plain)
+                                    Button {
+                                        try? SignatureVault.shared.delete(id: item.id)
+                                        saved.removeAll { $0.id == item.id }
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill").font(.caption2).foregroundStyle(.secondary)
+                                    }.buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(.primary.opacity(0.06), in: Capsule())
+                            }
+                        }
+                    }
+                }
                 Canvas { ctx, _ in
                     for stroke in strokes + [drawing] {
                         guard let first = stroke.first else { continue }
@@ -58,21 +108,34 @@ private struct SignatureSheet: View {
                         ctx.stroke(path, with: .color(.primary), lineWidth: 2.2)
                     }
                 }.frame(width: pad.width, height: pad.height).background(
-                    .background, in: RoundedRectangle(cornerRadius: 7)
+                    .background, in: RoundedRectangle(cornerRadius: 8)
                 )
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(.primary.opacity(0.15)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.primary.opacity(0.15)))
                 .gesture(
                     DragGesture(minimumDistance: 0).onChanged { drawing.append($0.location) }
                         .onEnded { _ in
                             if drawing.count > 1 { strokes.append(drawing) }
                             drawing = []
                         })
-                Button("重新书写") { strokes = [] }
+                HStack {
+                    Button("重新书写") { strokes = [] }
+                    Spacer()
+                    Toggle("加密保存到本地签名库", isOn: $saveToVault).font(.caption)
+                }
             } else {
-                HStack { ForEach(["已审阅", "机密", "批准"], id: \.self) { s in Button(s) { seal = s } } }
-                TextField("自定义印章文字", text: $seal)
-                Text(seal).font(.title.bold()).foregroundStyle(.red).padding(8).overlay(
-                    RoundedRectangle(cornerRadius: 3).stroke(.red, lineWidth: 2))
+                HStack(spacing: 6) {
+                    ForEach(StampPreset.allCases) { item in
+                        Button(item.rawValue) { preset = item; seal = item.rawValue }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+                TextField("印章标题", text: $seal).textFieldStyle(.roundedBorder)
+                TextField("审批人 / 部门（可选）", text: $approver).textFieldStyle(.roundedBorder)
+                HStack {
+                    Toggle("附带日期", isOn: $includeDate)
+                    Spacer()
+                    Toggle("圆形印章", isOn: $circular)
+                }
             }
             HStack {
                 Button("导入透明图片…") {
@@ -81,44 +144,28 @@ private struct SignatureSheet: View {
                 }
                 Spacer()
                 Button("取消") { dismiss() }
-                Button("插入") { insert() }.keyboardShortcut(.defaultAction).disabled(
+                Button("插入") { insert() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(
                     mode == 0 ? strokes.isEmpty : seal.isEmpty)
             }
-        }.padding(24)
+        }.padding(24).frame(width: 430).onAppear {
+            saved = (try? SignatureVault.shared.list()) ?? []
+        }
     }
     private func insert() {
         pdf.attempt {
-            let font = NSFont.systemFont(ofSize: 32, weight: .bold)
-            let size =
-                mode == 0
-                ? pad
-                : CGSize(width: min(800, (seal as NSString).size(withAttributes: [.font: font]).width + 28), height: 60)
-            let image = try ImageStamp.artwork(size: size) {
-                if mode == 0 {
-                    NSColor.black.setStroke()
-                    for stroke in strokes {
-                        let path = NSBezierPath()
-                        path.lineWidth = 2.4
-                        path.lineCapStyle = .round
-                        path.lineJoinStyle = .round
-                        for (i, p) in stroke.enumerated() {
-                            let pt = CGPoint(x: p.x, y: pad.height - p.y)
-                            if i == 0 { path.move(to: pt) } else { path.line(to: pt) }
-                        }
-                        path.stroke()
-                    }
-                } else {
-                    let color = NSColor.systemRed
-                    color.setStroke()
-                    let border = NSBezierPath(
-                        roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2), xRadius: 4, yRadius: 4)
-                    border.lineWidth = 3
-                    border.stroke()
-                    (seal as NSString).draw(
-                        at: CGPoint(x: 14, y: 10), withAttributes: [.font: font, .foregroundColor: color])
+            if mode == 0 {
+                if saveToVault {
+                    let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"
+                    let item = SavedSignature(label: "签名 \(f.string(from: Date()))", canvasSize: pad, strokes: strokes)
+                    try? SignatureVault.shared.save(item)
                 }
+                let image = try SignatureVault.renderSignature(strokes, size: pad)
+                _ = try pdf.placeImage(image, size: CGSize(width: pad.width * 0.55, height: pad.height * 0.55))
+            } else {
+                let (image, size) = try SignatureVault.renderSeal(title: seal, subtitle: subtitleText,
+                                                                  color: preset.color, circular: circular)
+                _ = try pdf.placeImage(image, size: CGSize(width: size.width * 0.72, height: size.height * 0.72))
             }
-            _ = try pdf.placeImage(image, size: CGSize(width: size.width * 0.65, height: size.height * 0.65))
         }
         dismiss()
     }

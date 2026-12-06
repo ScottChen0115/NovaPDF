@@ -86,9 +86,21 @@ struct LiveInspector: View {
                 var s = draft.style; s.red = c.redComponent; s.green = c.greenComponent; s.blue = c.blueComponent
                 draft.style = s
             }), supportsOpacity: false)
-            HStack { Text("页码"); TextField("起", value: $draft.first, format: .number); Text("至"); TextField("止", value: $draft.last, format: .number) }
+            HStack(spacing: 6) {
+                Text("页码")
+                TextField("起", value: $draft.first, format: .number).textFieldStyle(.roundedBorder).frame(width: 56)
+                Text("至")
+                TextField("止", value: $draft.last, format: .number).textFieldStyle(.roundedBorder).frame(width: 56)
+            }
             if let error = draft.error { Text(error).font(.caption).foregroundStyle(.red) }
-            HStack { Button("移除") { draft.apply(remove: true) }; Spacer(); Button("取消") { pdf.closeLiveInspector() }; Button("应用") { draft.apply() } }
-        }.padding(16).frame(width: 272).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)).shadow(radius: 6)
+            HStack(spacing: 8) {
+                Button("移除", role: .destructive) { draft.apply(remove: true) }
+                Spacer()
+                Button("取消") { pdf.closeLiveInspector() }
+                Button("应用") { draft.apply() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+        }.padding(16).frame(width: 280).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(DesignTokens.dividerHairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
     }
 }

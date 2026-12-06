@@ -2,13 +2,16 @@ import PDFKit
 import SwiftUI
 
 enum CanvasTool: String {
-    case pointer, original, text, rectangle, pen, mask, eraser, note, highlight, underline, strike
+    case pointer, original, text, rectangle, circle, line, arrow, pen, highlighterPen, mask, redaction, eraser, note, highlight, underline, strike
     var hint: String? {
         switch self {
         case .original: "点按文字行进行编辑"
         case .text: "点按页面以添加文字"
-        case .rectangle, .mask: "在页面拖出矩形"
-        case .pen: "按住并拖动以绘制笔迹"
+        case .rectangle, .circle, .mask: "在页面拖出图形"
+        case .redaction: "拖出需要真脱敏擦除的区域"
+        case .line, .arrow: "按住并拖动以绘制线条"
+        case .pen: "按住并拖动以绘制平滑笔迹"
+        case .highlighterPen: "按住并拖动以绘制荧光马克笔"
         case .eraser: "点按或拖过批注即可擦除"
         case .note: "点按页面以放置便签"
         case .highlight, .underline, .strike: "拖选需要标记的文字"
@@ -25,7 +28,7 @@ enum CanvasTool: String {
     }
 }
 enum EditorSheet: String, Identifiable {
-    case signature, ocr, deletePages, clearPage, goToPage
+    case signature, ocr, deletePages, clearPage, goToPage, crop, split
     var id: Self { self }
 }
 struct TextFormat: Equatable {
@@ -69,15 +72,25 @@ extension PDFAnnotation {
     var novaRole: String? { value(forAnnotationKey: .init(rawValue: "/NovaRole")) as? String }
     func tag(_ role: String) { setValue(role, forAnnotationKey: .init(rawValue: "/NovaRole")) }
     var isPageDecoration: Bool { novaRole == "watermark" || novaRole == "folio" }
+    var isRedaction: Bool { novaRole == "redaction" }
     var isEditableObject: Bool { !["Link", "Widget", "Popup"].contains(type ?? "") }
     var isMarkup: Bool { ["Highlight", "Underline", "StrikeOut"].contains(type ?? "") }
+    var isTransformableObject: Bool {
+        guard isEditableObject, !isPageDecoration, !isMarkup else { return false }
+        return ["Stamp", "FreeText", "Square", "Circle", "Line", "Ink", "Text"].contains(type ?? "")
+    }
+    var isResizableObject: Bool {
+        isTransformableObject && type != "Text"
+    }
     var caption: String {
         if novaRole == "mask" { return "局部擦除" }
+        if novaRole == "redaction" { return "待脱敏区域" }
         if novaRole == "watermark" { return "水印" }
         if novaRole == "folio" { return "页眉页脚" }
+        if novaRole == "highlighterPen" { return "荧光笔迹" }
         return [
             "Highlight": "高亮", "Underline": "下划线", "StrikeOut": "删除线", "Text": "便签", "FreeText": "文字框",
-            "Stamp": "图片 / 印章", "Square": "矩形框", "Ink": "笔迹",
+            "Stamp": "图片 / 印章", "Square": "矩形框", "Circle": "椭圆", "Line": "线条", "Ink": "笔迹",
         ][type ?? ""] ?? "批注"
     }
 }

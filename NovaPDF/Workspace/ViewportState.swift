@@ -9,6 +9,7 @@ enum SplitAxis: String { case horizontal, vertical }
         didSet { UserDefaults.standard.set(theme.rawValue, forKey: "readingTheme") }
     }
     var palette = false
+    var pageStudio = false
     var splitAxis = SplitAxis.horizontal
     var preview: DecorationDraft?
     var selectedRegion: SelectionRegion?

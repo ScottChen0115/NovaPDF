@@ -28,6 +28,11 @@ struct FindPanel: View {
                 Toggle("整词", isOn: $pdf.searchOptions.wholeWord)
                 Toggle(".*", isOn: $pdf.searchOptions.regex).help("正则表达式")
                 Spacer()
+                if !pdf.matches.isEmpty, pdf.document.allowsCommenting {
+                    Button("标记脱敏") {
+                        pdf.attempt { _ = try pdf.markRedactions(matching: pdf.query, options: pdf.searchOptions) }
+                    }.help("将所有匹配结果标记为待真脱敏区域")
+                }
                 Button(expanded ? "收起结果" : "查看结果") { expanded.toggle() }
             }.toggleStyle(.button).controlSize(.small)
             if let error = pdf.searchMessage { Text(error).font(.caption).foregroundStyle(.secondary) }

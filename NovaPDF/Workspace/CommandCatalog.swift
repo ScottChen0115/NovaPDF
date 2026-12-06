@@ -13,12 +13,14 @@ struct WorkspaceCommand: Identifiable {
     static let tools: [(CanvasTool, String, String)] = [
         (.pointer,"选择","select"), (.highlight,"高亮","highlight"), (.underline,"下划线","underline"),
         (.text,"添加文字","text"), (.note,"便签","note"), (.rectangle,"矩形框","rectangle"),
-        (.pen,"自由画笔","pen"), (.eraser,"批注橡皮擦","eraser"), (.strike,"删除线","strikethrough"),
-        (.original,"编辑原文","edit original"), (.mask,"局部擦除","mask")]
+        (.circle,"椭圆","circle ellipse ty"), (.line,"直线","line zx"), (.arrow,"箭头","arrow jt"),
+        (.pen,"自由画笔","pen"), (.highlighterPen,"荧光笔","highlighter pen ygb"),
+        (.eraser,"批注橡皮擦","eraser"), (.strike,"删除线","strikethrough"),
+        (.original,"编辑原文","edit original"), (.mask,"局部擦除","mask"), (.redaction,"标记真脱敏","redact tm")]
     static func choose(_ tool: CanvasTool, in pdf: PDFController) {
         guard tool == .pointer || (!pdf.isLocked && pdf.document.allowsCommenting) else { return }
         pdf.view.finishInline()
-        if tool == .text || tool == .mask || tool == .original { pdf.mode = .edit }
+        if tool == .text || tool == .mask || tool == .original || tool == .redaction { pdf.mode = .edit }
         else if tool != .pointer { pdf.mode = .annotate }
         pdf.select(nil); pdf.tool = tool; pdf.focusCanvas()
     }
@@ -49,7 +51,12 @@ struct WorkspaceCommand: Identifiable {
         add("插入图片","insert image crtp","",permission) { pdf.importImage() }
         add("签名印章","signature stamp qmyz","",permission) { pdf.sheet = .signature }
         add("文字识别","ocr wzsb") { pdf.sheet = .ocr }
+        add("导出真脱敏副本","export redacted safe tm","") { pdf.exportRedactedCopy() }
         add("固化导出","export flatten ghdc","⇧⌥⌘S") { pdf.exportFlattened() }
+        add("页面灯箱网格","page studio grid ymgzt","") { pdf.presentation.pageStudio.toggle() }
+        add("裁剪页面","crop pages cjym","",assembly) { pdf.sheet = .crop }
+        add("拆分文档","split pdf cfwd","",assembly) { pdf.sheet = .split }
+        add("添加书签","add bookmark tjsq","",assembly) { pdf.attempt { try pdf.addBookmark(title: "第 \(pdf.pageNumber) 页") } }
         add("左旋页面","rotate left","",assembly) { pdf.attempt { try pdf.organize("rotate_ccw", numbers: pdf.selectedNumbers) } }
         add("右旋页面","rotate right","",assembly) { pdf.attempt { try pdf.organize("rotate_cw", numbers: pdf.selectedNumbers) } }
         add("插入空白页","insert blank","",assembly) { pdf.insertBlank() }

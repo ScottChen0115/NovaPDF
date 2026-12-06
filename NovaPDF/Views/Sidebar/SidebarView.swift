@@ -18,6 +18,10 @@ struct SidebarView: View {
                     Button { pdf.sheet = .goToPage } label: {
                         Text("\(pdf.pageNumber) / \(pdf.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }.buttonStyle(.plain).help("前往页面（⌥⌘G）")
+                } else if pdf.sidebar == .outline, pdf.document.allowsDocumentAssembly {
+                    IconButton("plus", "将当前页添加为书签") {
+                        pdf.attempt { try pdf.addBookmark(title: "第 \(pdf.pageNumber) 页") }
+                    }
                 }
             }.padding(.horizontal, 16).padding(.vertical, 12)
             switch pdf.sidebar {

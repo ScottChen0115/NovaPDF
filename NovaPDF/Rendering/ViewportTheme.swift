@@ -70,9 +70,15 @@ import Observation
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        let activeFormEditing = (view.window?.firstResponder as? NSView)?.isDescendant(of: view) == true
+            && view.window?.firstResponder is NSTextView && view.field == nil
         var visible = Set<Key>()
         for page in view.visiblePages {
             let key = key(for: page, in: view, pdf: pdf)
+            let liveEditingPage = (view.gesture?.object != nil && view.gesture?.page === page)
+                || (pdf.inline?.page === page)
+                || (activeFormEditing && page.annotations.contains { $0.type == "Widget" })
+            if liveEditingPage { continue }
             visible.insert(key)
             if let image = frames[key]?.pixels {
                 let rect = view.convert(page.bounds(for: .cropBox), from: page)

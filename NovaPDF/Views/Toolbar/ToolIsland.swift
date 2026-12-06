@@ -62,12 +62,14 @@ struct ToolIsland: View {
                         IslandButton("photo", "插入图片") { pdf.importImage() }
                         IslandButton("signature", "签名印章") { pdf.sheet = .signature }
                         tool(.mask, "eraser", "局部擦除")
+                        tool(.redaction, "eye.slash", "标记真脱敏")
                         rule
                         IslandButton("drop", "水印") { pdf.inspectDecoration("watermark") }
                         IslandButton("rectangle.topthird.inset.filled", "页眉页脚") { pdf.inspectDecoration("folio") }
                         rule
                         IslandButton("text.viewfinder", "OCR 识别") { pdf.sheet = .ocr }
-                        IslandButton("square.and.arrow.up", "固化导出") {
+                        IslandButton("checkmark.shield", "导出真脱敏副本") { pdf.exportRedactedCopy() }
+                        IslandButton("square.and.arrow.up", "全图固化导出") {
                             pdf.view.finishInline()
                             pdf.exportFlattened()
                         }
@@ -88,13 +90,22 @@ struct ToolIsland: View {
                         rule
                         tool(.note, "note.text", "便签批注")
                         tool(.rectangle, "rectangle", "矩形框")
+                        tool(.circle, "circle", "椭圆")
+                        tool(.line, "line.diagonal", "直线")
+                        tool(.arrow, "arrow.up.right", "箭头")
                         tool(.pen, "pencil.tip", "自由画笔")
+                        tool(.highlighterPen, "paintbrush.pointed", "荧光笔")
                         rule
                         tool(.eraser, "eraser", "批注橡皮擦")
                         IslandButton("trash", "清空本页批注") { pdf.sheet = .clearPage }
                     case .pages:
+                        IslandButton("square.grid.2x2", "页面灯箱网格", active: pdf.presentation.pageStudio) {
+                            pdf.presentation.pageStudio.toggle()
+                        }
+                        rule
                         IslandButton("rotate.left", "左旋 90°") { rotate("rotate_ccw") }
                         IslandButton("rotate.right", "右旋 90°") { rotate("rotate_cw") }
+                        IslandButton("crop", "裁剪页面") { pdf.sheet = .crop }
                         rule
                         Menu {
                             Button("插入空白页") { pdf.insertBlank() }
@@ -104,6 +115,7 @@ struct ToolIsland: View {
                         }
                         .menuStyle(.borderlessButton).fixedSize().help("插入页面").accessibilityLabel("插入页面")
                         IslandButton("doc.on.doc", "提取页面") { pdf.extract() }
+                        IslandButton("scissors", "拆分 PDF") { pdf.sheet = .split }
                         IslandButton("rectangle.stack.badge.plus", "合并 PDF") { pdf.insertPDF(append: true) }
                         rule
                         IslandButton("trash", "删除选中页") { pdf.sheet = .deletePages }.disabled(

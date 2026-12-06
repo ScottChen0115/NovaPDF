@@ -57,6 +57,7 @@ final class PDFController: NSObject {
     @ObservationIgnored var searchTask: Task<Void, Never>?
     @ObservationIgnored var exportTask: Task<Void, Never>?
     @ObservationIgnored var focusSearch: (() -> Void)?
+    @ObservationIgnored var copiedObject: PDFAnnotation?
 
     init(document: PDFDocument, name: String, undo: UndoManager, lease: SnapshotLease? = nil) {
         session = DocumentSession(document: document, lease: lease)

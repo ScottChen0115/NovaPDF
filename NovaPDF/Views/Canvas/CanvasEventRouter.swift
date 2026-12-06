@@ -135,13 +135,13 @@ extension ReadingView {
             return true
         }
         if owner.tool == .pointer, owner.document.allowsCommenting, let selected = owner.selected,
-            selected.type == "Stamp", selected.page === page
+            selected.isResizableObject, selected.page === page
         {
             let threshold = 7 / max(0.1, scaleFactor)
             if let i = handles(selected.bounds).firstIndex(where: { hypot($0.x - p.x, $0.y - p.y) < threshold }) {
                 gesture = Gesture(
                     page: page, start: p, points: [p], tool: .pointer, object: selected, original: selected.bounds,
-                    handle: i)
+                    snapshot: ObjectGeometrySnapshot(annotation: selected), handle: i)
                 return true
             }
         }
@@ -153,9 +153,11 @@ extension ReadingView {
                         page: page, bounds: item.bounds, text: item.contents ?? "", paper: nil,
                         existing: item, initialFormat: owner.format),
                     format: owner.format)
-            } else if item.type == "Stamp", owner.document.allowsCommenting {
+            } else if item.isTransformableObject, owner.document.allowsCommenting {
+                let duplicate = event.modifierFlags.contains(.option)
                 gesture = Gesture(
-                    page: page, start: p, points: [p], tool: .pointer, object: item, original: item.bounds)
+                    page: page, start: p, points: [p], tool: .pointer, object: item, original: item.bounds,
+                    snapshot: ObjectGeometrySnapshot(annotation: item), optionDuplicate: duplicate)
             } else if owner.tool == .pointer {
                 selectionAnchor = (page, p)
                 draggingText = false
@@ -191,7 +193,6 @@ extension ReadingView {
         let box = g.page.bounds(for: .cropBox)
         let p = CGPoint(x: max(box.minX, min(point.x, box.maxX)), y: max(box.minY, min(point.y, box.maxY)))
         g.points.append(p)
-        gesture = g
         if let object = g.object {
             var r = g.original
             if let i = g.handle {
@@ -200,7 +201,7 @@ extension ReadingView {
                 var y1 = r.minY
                 var y2 = r.maxY
                 let isCorner = [0, 2, 4, 6].contains(i)
-                let lockAspect = isCorner && !event.modifierFlags.contains(.shift) && g.original.height > 0
+                let lockAspect = object.type == "Stamp" && isCorner && !event.modifierFlags.contains(.shift) && g.original.height > 0
                 if lockAspect {
                     let ratio = g.original.width / g.original.height
                     let anchorX = [0, 6].contains(i) ? r.maxX : r.minX
@@ -227,29 +228,48 @@ extension ReadingView {
                     if [4, 5, 6].contains(i) { y2 = max(p.y, y1 + 8) }
                 }
                 r = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
+                g.snapGuides = []
             } else {
                 r.origin.x = max(box.minX, min(box.maxX - r.width, r.minX + p.x - g.start.x))
                 r.origin.y = max(box.minY, min(box.maxY - r.height, r.minY + p.y - g.start.y))
+                if !event.modifierFlags.contains(.command) {
+                    let siblings = g.page.annotations.filter { $0 !== object && $0.isTransformableObject }.map(\.bounds)
+                    let snapped = ObjectGeometry.snap(rect: r, in: box, siblings: siblings)
+                    r = snapped.0
+                    g.snapGuides = snapped.1
+                } else {
+                    g.snapGuides = []
+                }
             }
-            object.bounds = r
-            refreshAdornments()
+            if g.optionDuplicate {
+                g.previewRect = r
+            } else if let snap = g.snapshot {
+                ObjectGeometry.apply(bounds: r, to: object, from: snap)
+                refreshAdornments()
+            }
         } else if g.tool.markup != nil {
             setCurrentSelection(g.page.selection(from: g.start, to: p), animate: false)
         }
+        gesture = g
         overlay.needsDisplay = true
         guard event.type == .leftMouseUp else { return }
         gesture = nil
         owner.attempt {
             try owner.checkEditing()
             let r = span(g.start, p)
-            if let object = g.object {
-                let after = object.bounds
-                let before = g.original
-                if before != after {
-                    owner.edit("调整图像", pages: [g.page]) {
-                        object.bounds = after
-                    } revert: {
-                        object.bounds = before
+            if let object = g.object, let before = g.snapshot {
+                if g.optionDuplicate {
+                    if let target = g.previewRect, target != g.original {
+                        _ = try owner.duplicateObject(object, to: target, on: g.page)
+                    }
+                } else {
+                    let after = ObjectGeometrySnapshot(annotation: object)
+                    if before.bounds != after.bounds {
+                        owner.edit("调整对象", pages: [g.page]) {
+                            after.restore(to: object)
+                        } revert: {
+                            before.restore(to: object)
+                        }
                     }
                 }
             } else if let type = g.tool.markup {
@@ -262,19 +282,29 @@ extension ReadingView {
                 owner.add([(g.page, a)], title: g.tool == .mask ? "局部擦除" : "矩形框")
                 owner.tool = .pointer
                 owner.select(a)
-            } else if g.tool == .pen, g.points.count > 1 {
-                let path = NSBezierPath()
-                path.move(to: g.start)
-                for pt in g.points.dropFirst() { path.line(to: pt) }
-                let rect = path.bounds.insetBy(dx: -2, dy: -2)
-                path.transform(using: AffineTransform(translationByX: -rect.minX, byY: -rect.minY))
-                let a = PDFAnnotation(bounds: rect, forType: .ink, withProperties: nil)
-                a.color = owner.ink.color.withAlphaComponent(1)
-                let border = PDFBorder()
-                border.lineWidth = 2
-                a.border = border
-                a.add(path)
-                owner.add([(g.page, a)], title: "自由画笔")
+            } else if g.tool == .circle, r.width >= 2, r.height >= 2 {
+                let a = InkBuilder.circleAnnotation(rect: r, stroke: owner.ink.color)
+                owner.add([(g.page, a)], title: "椭圆")
+                owner.tool = .pointer
+                owner.select(a)
+            } else if g.tool == .redaction, r.width >= 2, r.height >= 2 {
+                let a = InkBuilder.redactionAnnotation(rect: r)
+                owner.add([(g.page, a)], title: "标记脱敏区域")
+                owner.tool = .pointer
+                owner.select(a)
+            } else if [.line, .arrow].contains(g.tool),
+                      let a = InkBuilder.lineAnnotation(from: g.start, to: p, color: owner.ink.color,
+                                                        arrow: g.tool == .arrow) {
+                owner.add([(g.page, a)], title: g.tool == .arrow ? "箭头" : "直线")
+                owner.tool = .pointer
+                owner.select(a)
+            } else if [.pen, .highlighterPen].contains(g.tool), g.points.count > 1 {
+                let isHighlighter = g.tool == .highlighterPen
+                if let a = InkBuilder.inkAnnotation(points: g.points, color: owner.ink.color,
+                                                    lineWidth: isHighlighter ? 12 : 2.2,
+                                                    highlighter: isHighlighter) {
+                    owner.add([(g.page, a)], title: isHighlighter ? "荧光笔" : "自由画笔")
+                }
             }
         }
     }

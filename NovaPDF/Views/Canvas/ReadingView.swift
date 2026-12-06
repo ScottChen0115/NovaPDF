@@ -37,7 +37,19 @@ import SwiftUI
         var tool: CanvasTool
         var object: PDFAnnotation?
         var original = CGRect.zero
+        var snapshot: ObjectGeometrySnapshot?
         var handle: Int?
+        var optionDuplicate = false
+        var previewRect: CGRect?
+        var snapGuides: [SnapGuide] = []
+    }
+    override func copy(_ sender: Any?) {
+        if let owner, owner.selected?.isTransformableObject == true, owner.copySelectedObject() { return }
+        super.copy(sender)
+    }
+    @objc func paste(_ sender: Any?) {
+        guard let owner, owner.copiedObject != nil else { return }
+        owner.attempt { _ = try owner.pasteCopiedObject() }
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -115,7 +127,7 @@ import SwiftUI
            nativeControl(on: page, at: p) != nil { return target }
         if hit(page, p) != nil { return self }
         if NSApp.currentEvent?.type == .rightMouseDown, currentSelection != nil { return self }
-        if let selected = owner.selected, selected.type == "Stamp", selected.page === page,
+        if let selected = owner.selected, selected.isResizableObject, selected.page === page,
            handles(selected.bounds).contains(where: { hypot($0.x-p.x, $0.y-p.y) * scaleFactor < 7 }) { return self }
         return target
     }

@@ -82,13 +82,14 @@ enum PaperThemeRenderer {
             return SIMD3(channel(16), channel(8), channel(0))
         }
         for y in 0..<h {
-            try Task.checkCancellation()
+            if y & 63 == 0 { try Task.checkCancellation() }
+            let rowOffset = y * ctx.bytesPerRow
             for x in 0..<w {
-                let i = y * ctx.bytesPerRow + x * 4
-                let r = bytes[i], b = bytes[i+2], green = bytes[i+1]
+                let i = rowOffset + x * 4
+                let r = bytes[i], green = bytes[i + 1], b = bytes[i + 2]
                 if max(r, b, green) - min(r, b, green) <= 5 {
                     let c = lut[Int(green)]
-                    bytes[i] = c[0]; bytes[i+1] = c[1]; bytes[i+2] = c[2]
+                    bytes[i] = c[0]; bytes[i + 1] = c[1]; bytes[i + 2] = c[2]
                 }
             }
         }

@@ -169,6 +169,7 @@ final class WorkspaceDocument: NSDocument {
         default: pdf.fitPage()
         }
     }
+    @objc func exportRedacted(_ sender: Any?) { pdf.exportRedactedCopy() }
     @objc func exportFlat(_ sender: Any?) { pdf.view.finishInline(); pdf.exportFlattened() }
     @objc func printPDF(_ sender: Any?) { pdf.view.finishInline(); pdf.view.print(with: NSPrintInfo.shared, autoRotate: true) }
     @objc func findInPDF(_ sender: Any?) { pdf.openFind() }

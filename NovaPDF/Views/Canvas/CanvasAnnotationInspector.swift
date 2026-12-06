@@ -36,24 +36,68 @@ extension ReadingView {
             } else {
                 outline(convert(selected.bounds, from: page))
             }
-            if selected.type == "Stamp" {
+            if selected.isResizableObject {
                 for handle in handles(selected.bounds) {
                     let p = convert(handle, from: page)
-                    let r = CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)
+                    let r = CGRect(x: p.x - 3.5, y: p.y - 3.5, width: 7, height: 7)
                     NSColor.white.setFill()
-                    NSBezierPath(rect: r).fill()
+                    NSBezierPath(roundedRect: r, xRadius: 1.5, yRadius: 1.5).fill()
                     outline(r)
                 }
             }
         }
         if let g = gesture, let end = g.points.last {
+            if let preview = g.previewRect { outline(convert(preview, from: g.page), true) }
+            if !g.snapGuides.isEmpty {
+                NSColor.systemPink.withAlphaComponent(0.75).setStroke()
+                for guide in g.snapGuides {
+                    let line = NSBezierPath()
+                    line.lineWidth = 1
+                    line.setLineDash([3, 3], count: 2, phase: 0)
+                    let a: CGPoint, b: CGPoint
+                    switch guide.axis {
+                    case .vertical:
+                        a = convert(CGPoint(x: guide.position, y: guide.start), from: g.page)
+                        b = convert(CGPoint(x: guide.position, y: guide.end), from: g.page)
+                    case .horizontal:
+                        a = convert(CGPoint(x: guide.start, y: guide.position), from: g.page)
+                        b = convert(CGPoint(x: guide.end, y: guide.position), from: g.page)
+                    }
+                    line.move(to: a); line.line(to: b); line.stroke()
+                }
+            }
             if g.tool == .rectangle || g.tool == .mask { outline(convert(span(g.start, end), from: g.page), true) }
-            if g.tool == .pen {
+            if g.tool == .redaction {
+                let rect = convert(span(g.start, end), from: g.page)
+                NSColor.systemRed.withAlphaComponent(0.18).setFill()
+                rect.fill()
+                NSColor.systemRed.setStroke()
+                let border = NSBezierPath(rect: rect)
+                border.lineWidth = 1.5
+                border.setLineDash([4, 3], count: 2, phase: 0)
+                border.stroke()
+            }
+            if g.tool == .circle {
+                NSColor.systemIndigo.withAlphaComponent(0.82).setStroke()
+                let oval = NSBezierPath(ovalIn: convert(span(g.start, end), from: g.page))
+                oval.lineWidth = 1.2
+                oval.setLineDash([4, 3], count: 2, phase: 0)
+                oval.stroke()
+            }
+            if g.tool == .line || g.tool == .arrow {
                 let path = NSBezierPath()
                 path.move(to: convert(g.start, from: g.page))
-                for p in g.points.dropFirst() { path.line(to: convert(p, from: g.page)) }
-                owner.ink.color.setStroke()
+                path.line(to: convert(end, from: g.page))
+                owner.ink.color.withAlphaComponent(1).setStroke()
                 path.lineWidth = 2 * scaleFactor
+                path.stroke()
+            }
+            if g.tool == .pen || g.tool == .highlighterPen {
+                let viewPoints = g.points.map { convert($0, from: g.page) }
+                let path = InkBuilder.smoothPath(from: viewPoints, minimumDistance: 0.5)
+                let isHighlighter = g.tool == .highlighterPen
+                owner.ink.color.withAlphaComponent(isHighlighter ? 0.35 : 1).setStroke()
+                path.lineWidth = (isHighlighter ? 12 : 2.2) * scaleFactor
                 path.stroke()
             }
         }
@@ -132,6 +176,13 @@ extension ReadingView {
             owner.select(item)
             if item.isMarkup { colors("更改颜色") { ink in owner.attempt { try owner.recolor(item, ink: ink) } } }
             add("编辑批注", to: menu) { owner.openComment(item) }
+            if item.isTransformableObject {
+                menu.addItem(.separator())
+                add("复制对象", to: menu) { _ = owner.copySelectedObject() }
+                add("置于顶层", to: menu) { owner.attempt { try owner.reorderObject(item, action: .bringToFront) } }
+                add("置于底层", to: menu) { owner.attempt { try owner.reorderObject(item, action: .sendToBack) } }
+            }
+            menu.addItem(.separator())
             add("删除此批注", to: menu) { owner.attempt { try owner.delete(item) } }
         } else if let s = currentSelection, let text = s.string, !text.isEmpty {
             func mark(_ type: PDFAnnotationSubtype, _ ink: Ink) {

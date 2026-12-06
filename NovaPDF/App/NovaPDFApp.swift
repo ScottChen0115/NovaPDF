@@ -66,6 +66,7 @@ enum NovaPDFApp {
         file.addItem(.separator())
         action(file, "保存", "saveDocument:", "s")
         action(file, "另存为…", "saveDocumentAs:", "s", modifiers: [.command, .shift])
+        action(file, "导出真脱敏副本…", "exportRedacted:")
         action(file, "固化导出…", "exportFlat:", "s", modifiers: [.command, .option, .shift])
         file.addItem(.separator())
         action(file, "打印…", "printPDF:", "p")
