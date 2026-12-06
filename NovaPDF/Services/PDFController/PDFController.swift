@@ -68,7 +68,6 @@ final class PDFController: NSObject {
         outline = document.outlineRoot.map { OutlineEntry(node: $0).children ?? [] } ?? []
         super.init()
         view.owner = self
-        view.document = document
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical
         view.displayBox = .cropBox
@@ -77,6 +76,16 @@ final class PDFController: NSObject {
         view.pageBreakMargins = NSEdgeInsets(top: 16, left: 24, bottom: 16, right: 24)
         view.autoScales = false
         view.scaleFactor = 1
+        view.document = document
+        view.initialPage = document.page(at: 0)
+        presentation.onThemeChange = { [weak self] in
+            guard let self else { return }
+            let desk = DesignTokens.canvasDesk(self.presentation.theme)
+            for reader in [self.primary, self.secondary].compactMap({ $0 }) {
+                if reader.backgroundColor != desk { reader.backgroundColor = desk }
+                reader.refreshAdornments()
+            }
+        }
         let center = NotificationCenter.default
         for notification in [NSNotification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange, .NSUndoManagerDidCloseUndoGroup] {
             center.addObserver(self, selector: #selector(syncUndo), name: notification, object: undo)
@@ -107,6 +116,7 @@ final class PDFController: NSObject {
         isLocked = false
         refreshOutline()
         view.document = document
+        view.initialPage = document.page(at: 0)
         revision += 1
         syncView()
         return true

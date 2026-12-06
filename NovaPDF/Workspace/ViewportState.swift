@@ -5,8 +5,12 @@ import SwiftUI
 enum SplitAxis: String { case horizontal, vertical }
 
 @MainActor @Observable final class WorkspacePresentation {
+    @ObservationIgnored var onThemeChange: (() -> Void)?
     var theme = PaperTheme(rawValue: UserDefaults.standard.string(forKey: "readingTheme") ?? "") ?? .crisp {
-        didSet { UserDefaults.standard.set(theme.rawValue, forKey: "readingTheme") }
+        didSet {
+            UserDefaults.standard.set(theme.rawValue, forKey: "readingTheme")
+            if theme != oldValue { onThemeChange?() }
+        }
     }
     var palette = false
     var pageStudio = false
@@ -44,7 +48,7 @@ extension PDFController {
             new.document = document
             new.autoScales = false
             new.scaleFactor = view.scaleFactor
-            if let page = view.currentPage { new.go(to: page) }
+            if let page = view.currentPage { new.initialPage = page; new.go(to: page) }
             secondary = new
             observe(new)
         }

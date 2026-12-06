@@ -8,6 +8,7 @@ import SwiftUI
     func releaseHand() { if handHeld { NSCursor.arrow.set() }; handHeld = false; panStart = nil }
     let themeLayer = ViewportTheme()
     weak var owner: PDFController?
+    var initialPage: PDFPage?
     private var needsInitialPosition = true
     private var positioning: Task<Void, Never>?
     private var hoverTracking: NSTrackingArea?
@@ -153,6 +154,10 @@ import SwiftUI
     override func keyDown(with event: NSEvent) {
         if !handleCanvasEvent(event) { super.keyDown(with: event) }
     }
+    override func go(to page: PDFPage) {
+        if needsInitialPosition { initialPage = page }
+        super.go(to: page)
+    }
     override func layout() {
         super.layout()
         if needsInitialPosition, positioning == nil, window != nil, bounds.width > 16, bounds.height > 16 {
@@ -162,10 +167,16 @@ import SwiftUI
                 guard window != nil, let document, !document.isLocked else { return }
                 needsInitialPosition = false
                 // PDFKit can attach a zero-sized clip before SwiftUI negotiates the first frame.
-                if visiblePages.isEmpty, let page = currentPage ?? document.page(at: 0) {
+                let target = initialPage ?? currentPage ?? document.page(at: 0)
+                initialPage = nil
+                if visiblePages.isEmpty || target.map({ !visiblePages.contains($0) }) == true {
                     layoutDocumentView()
-                    go(to: page)
+                    if let target {
+                        super.go(to: target)
+                        layoutDocumentView()
+                    }
                 }
+                owner?.syncView()
                 refreshAdornments()
             }
         }

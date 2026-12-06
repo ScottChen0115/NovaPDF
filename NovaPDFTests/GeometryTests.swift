@@ -7,21 +7,28 @@ final class GeometryTests: XCTestCase {
     private let marker = CGRect(x: 80, y: 170, width: 16, height: 16)
 
     @MainActor private func fixture() throws -> PDFDocument {
-        let output = NSMutableData()
-        var media = CGRect(x: -80, y: -40, width: 850, height: 720)
-        let context = try XCTUnwrap(CGContext(consumer: XCTUnwrap(CGDataConsumer(data: output)), mediaBox: &media, nil))
-        var box = crop
-        let bytes = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
-        for _ in 0..<4 {
-            context.beginPDFPage([kCGPDFContextCropBox: bytes] as CFDictionary)
-            context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
-            context.fill(marker)
-            context.endPDFPage()
+        func stream(_ body: String) -> String {
+            "<< /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
         }
-        context.closePDF()
-        let document = try XCTUnwrap(PDFDocument(data: output as Data))
-        for i in 0..<4 { document.page(at: i)?.rotation = i * 90 }
-        return try XCTUnwrap(PDFDocument(data: XCTUnwrap(document.dataRepresentation())))
+        let content = "1 0 0 rg 80 170 16 16 re f"
+        var objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [4 0 R 5 0 R 6 0 R 7 0 R] /Count 4 >>",
+            stream(content)
+        ]
+        for i in 0..<4 {
+            objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [-80 -40 770 680] /CropBox [-30 40 670 560] /Rotate \(i * 90) /Contents 3 0 R >>")
+        }
+        var bytes = Data("%PDF-1.4\n".utf8), offsets = [Int]()
+        for (i, obj) in objects.enumerated() {
+            offsets.append(bytes.count)
+            bytes.append(Data("\(i + 1) 0 obj\n\(obj)\nendobj\n".utf8))
+        }
+        let start = bytes.count
+        let xref = offsets.map { String(format: "%010d 00000 n \n", $0) }.joined()
+        let size = objects.count + 1
+        bytes.append(Data("xref\n0 \(size)\n0000000000 65535 f \n\(xref)trailer\n<< /Size \(size) /Root 1 0 R >>\nstartxref\n\(start)\n%%EOF\n".utf8))
+        return try XCTUnwrap(PDFDocument(data: bytes))
     }
 
     @MainActor func testFourRotationsAgainstQuartzAndRenderedLandmark() throws {

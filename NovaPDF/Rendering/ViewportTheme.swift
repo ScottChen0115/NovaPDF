@@ -45,17 +45,37 @@ import Observation
         return Key(id: r.id, revision: r.revision, theme: pdf.presentation.theme, scale: scale, forced: forced.contains(r.id))
     }
 
+    private func isLiveEditing(_ page: PDFPage, in view: ReadingView, pdf: PDFController, activeFormEditing: Bool) -> Bool {
+        (view.gesture?.object != nil && view.gesture?.page === page)
+            || (pdf.inline?.page === page)
+            || (activeFormEditing && page.annotations.contains { $0.type == "Widget" })
+    }
+
     func draw(in view: ReadingView, pdf: PDFController) {
         guard pdf.presentation.theme != .crisp else { return }
+        let activeFormEditing = (view.window?.firstResponder as? NSView)?.isDescendant(of: view) == true
+            && view.window?.firstResponder is NSTextView && view.field == nil
+        var missingVisible = false
         for page in view.visiblePages {
             let key = key(for: page, in: view, pdf: pdf)
-            guard frames[key]?.pixels != nil else { continue }
+            guard frames[key]?.pixels != nil else {
+                if jobs[key] == nil, !isLiveEditing(page, in: view, pdf: pdf, activeFormEditing: activeFormEditing) {
+                    missingVisible = true
+                }
+                continue
+            }
             for selection in (view.highlightedSelections ?? []) + [view.currentSelection].compactMap({ $0 }) {
                 guard selection.pages.contains(page) else { continue }
                 (selection.color ?? NSColor.selectedTextBackgroundColor).withAlphaComponent(0.35).setFill()
                 for line in selection.selectionsByLine() where line.pages.contains(page) {
                     view.convert(line.bounds(for: page), from: page).fill()
                 }
+            }
+        }
+        if missingVisible {
+            Task { @MainActor [weak self, weak view, weak pdf] in
+                guard let self, let view, let pdf else { return }
+                self.schedule(in: view, pdf: pdf)
             }
         }
     }
@@ -66,19 +86,19 @@ import Observation
             if !jobs.isEmpty || !frames.isEmpty { reset(); view.themeSurface.keep([]) }
             return
         }
-        guard view.window != nil else { return }
+        guard view.window != nil, view.bounds.width > 16, view.bounds.height > 16 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let activeFormEditing = (view.window?.firstResponder as? NSView)?.isDescendant(of: view) == true
             && view.window?.firstResponder is NSTextView && view.field == nil
         var visible = Set<Key>()
-        for page in view.visiblePages {
+        let pages = view.visiblePages.isEmpty
+            ? [view.currentPage ?? pdf.document.page(at: 0)].compactMap { $0 }
+            : view.visiblePages
+        for page in pages {
             let key = key(for: page, in: view, pdf: pdf)
-            let liveEditingPage = (view.gesture?.object != nil && view.gesture?.page === page)
-                || (pdf.inline?.page === page)
-                || (activeFormEditing && page.annotations.contains { $0.type == "Widget" })
-            if liveEditingPage { continue }
+            if isLiveEditing(page, in: view, pdf: pdf, activeFormEditing: activeFormEditing) { continue }
             visible.insert(key)
             if let image = frames[key]?.pixels {
                 let rect = view.convert(page.bounds(for: .cropBox), from: page)

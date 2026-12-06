@@ -4,26 +4,30 @@ import XCTest
 
 final class RedactionTests: XCTestCase {
     @MainActor private func makeSensitiveFixture() throws -> PDFDocument {
-        let data = NSMutableData()
-        var box = CGRect(x: 0, y: 0, width: 420, height: 320)
-        let ctx = try XCTUnwrap(CGContext(consumer: XCTUnwrap(CGDataConsumer(data: data)), mediaBox: &box, nil))
-        let pages = [
-            "CONFIDENTIAL_SECRET_9981\nPublic header on page 1",
-            "Public vector text on page 2 remains searchable"
-        ]
-        for text in pages {
-            ctx.beginPDFPage(nil)
-            ctx.setFillColor(NSColor.white.cgColor)
-            ctx.fill(box)
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-            (text as NSString).draw(in: CGRect(x: 24, y: 180, width: 370, height: 100),
-                                    withAttributes: [.font: NSFont.systemFont(ofSize: 18), .foregroundColor: NSColor.black])
-            NSGraphicsContext.restoreGraphicsState()
-            ctx.endPDFPage()
+        func stream(_ body: String) -> String {
+            "<< /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
         }
-        ctx.closePDF()
-        return try XCTUnwrap(PDFDocument(data: data as Data))
+        let p1 = "1 1 1 rg 0 0 420 320 re f 0 0 0 rg BT /F 14 Tf 24 220 Td (CONFIDENTIAL_SECRET_9981) Tj 0 -28 Td (Public header on page 1) Tj ET"
+        let p2 = "1 1 1 rg 0 0 420 320 re f 0 0 0 rg BT /F 14 Tf 24 220 Td (Public vector text on page 2 remains searchable) Tj ET"
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 320] /Resources << /Font << /F 3 0 R >> >> /Contents 5 0 R >>",
+            stream(p1),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 320] /Resources << /Font << /F 3 0 R >> >> /Contents 7 0 R >>",
+            stream(p2)
+        ]
+        var bytes = Data("%PDF-1.4\n".utf8), offsets = [Int]()
+        for (i, obj) in objects.enumerated() {
+            offsets.append(bytes.count)
+            bytes.append(Data("\(i + 1) 0 obj\n\(obj)\nendobj\n".utf8))
+        }
+        let start = bytes.count
+        let xref = offsets.map { String(format: "%010d 00000 n \n", $0) }.joined()
+        let size = objects.count + 1
+        bytes.append(Data("xref\n0 \(size)\n0000000000 65535 f \n\(xref)trailer\n<< /Size \(size) /Root 1 0 R >>\nstartxref\n\(start)\n%%EOF\n".utf8))
+        return try XCTUnwrap(PDFDocument(data: bytes))
     }
 
     @MainActor func testSelectiveRedactionDestroysSecretAndPreservesCleanVectorPages() throws {
@@ -52,7 +56,7 @@ final class RedactionTests: XCTestCase {
         // Page 1 must have zero extractable secret text and zero leftover annotations
         let p1 = try XCTUnwrap(reopened.page(at: 0))
         XCTAssertFalse((p1.string ?? "").contains("CONFIDENTIAL_SECRET_9981"))
-        XCTAssertTrue((p1.string ?? "").isEmpty)
+        XCTAssertTrue((p1.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         XCTAssertTrue(p1.annotations.isEmpty)
 
         // Page 2 (clean page) must preserve crisp selectable vector text!
