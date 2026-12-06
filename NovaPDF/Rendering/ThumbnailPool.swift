@@ -75,7 +75,8 @@ actor PageWorker {
         let page: PDFPage
         let session: DocumentSession
         var prefetch: Bool
-        var waiters = [UUID: CheckedContinuation<NSImage?, Never>]()
+        var result: NSImage?
+        var waiters = [UUID: CheckedContinuation<Bool, Never>]()
         var task: Task<Void, Never>?
 
         init(_ key: Key, page: PDFPage, session: DocumentSession, prefetch: Bool) {
@@ -119,7 +120,7 @@ actor PageWorker {
         pressure.cancel()
         for request in requests.values {
             request.task?.cancel()
-            for waiter in request.waiters.values { waiter.resume(returning: nil) }
+            for waiter in request.waiters.values { waiter.resume(returning: false) }
             request.waiters.removeAll()
         }
         requests.removeAll()
@@ -133,27 +134,30 @@ actor PageWorker {
         let key = Key(id: record.id, revision: record.revision)
         if let image = cachedImage(for: record) { return image }
         let waiter = UUID()
-        return await withTaskCancellationHandler {
+        let request: Request
+        if let existing = requests[key] {
+            request = existing
+            if !prefetch { request.prefetch = false }
+        } else {
+            let created = Request(key, page: page, session: session, prefetch: prefetch)
+            requests[key] = created
+            queue.append(created)
+            request = created
+        }
+        let ready = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if let request = requests[key] {
-                    request.waiters[waiter] = continuation
-                    if !prefetch { request.prefetch = false }
-                } else {
-                    let request = Request(key, page: page, session: session, prefetch: prefetch)
-                    request.waiters[waiter] = continuation
-                    requests[key] = request
-                    queue.append(request)
-                }
+                request.waiters[waiter] = continuation
                 schedule()
             }
         } onCancel: {
             Task { @MainActor in self.cancel(key, waiter: waiter) }
         }
+        return ready ? (request.result ?? cachedImage(for: record)) : nil
     }
 
     private func cancel(_ key: Key, waiter: UUID) {
         guard let request = requests[key], let continuation = request.waiters.removeValue(forKey: waiter) else { return }
-        continuation.resume(returning: nil)
+        continuation.resume(returning: false)
         guard request.waiters.isEmpty else { return }
         requests[key] = nil
         queue.removeAll { $0 === request }
@@ -177,8 +181,9 @@ actor PageWorker {
                     cache.setObject(rendered, forKey: request.key.cacheKey, cost: pixels.bytesPerRow * pixels.height)
                     image = rendered
                 }
+                request.result = image
                 if requests[request.key] === request { requests[request.key] = nil }
-                for waiter in request.waiters.values { waiter.resume(returning: image) }
+                for waiter in request.waiters.values { waiter.resume(returning: image != nil) }
                 request.waiters.removeAll()
                 request.task = nil
                 freeWorkers.append(worker)
