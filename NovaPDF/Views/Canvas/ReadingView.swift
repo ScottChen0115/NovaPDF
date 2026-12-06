@@ -172,7 +172,7 @@ import SwiftUI
                 if visiblePages.isEmpty || target.map({ !visiblePages.contains($0) }) == true {
                     layoutDocumentView()
                     if let target {
-                        super.go(to: target)
+                        go(to: target)
                         layoutDocumentView()
                     }
                 }
