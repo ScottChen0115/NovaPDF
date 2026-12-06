@@ -44,26 +44,35 @@ final class RenderBudgetTests: XCTestCase {
     }
 
     @MainActor func testScrollCancellationAndOverlappingThumbnailSubscribers() async throws {
+        @MainActor final class Holder {
+            var results = [NSImage?](repeating: nil, count: 50)
+            var stale: NSImage?
+        }
         let doc = FieldGuide.make()
         let session = DocumentSession(document: doc, lease: nil)
         let page = try XCTUnwrap(doc.page(at: 0))
         let pool = session.previews
-        let requests = (0..<50).map { _ in Task { await pool.image(for: page, session: session) } }
+        let holder = Holder()
+        let requests = (0..<50).map { index in
+            Task { @MainActor in holder.results[index] = await pool.image(for: page, session: session) }
+        }
         for request in requests.dropFirst(2) { request.cancel() }
-        let one = await requests[0].value
-        let two = await requests[1].value
+        await requests[0].value
+        await requests[1].value
+        let one = holder.results[0]
+        let two = holder.results[1]
         XCTAssertNotNil(one)
         XCTAssertTrue(one === two)
-        for request in requests.dropFirst(2) {
-            let image = await request.value
-            XCTAssertNil(image)
+        for index in 2..<requests.count {
+            await requests[index].value
+            XCTAssertNil(holder.results[index])
         }
         let other = try XCTUnwrap(doc.page(at: 1))
-        let pending = Task { await pool.image(for: other, session: session) }
+        let pending = Task { @MainActor in holder.stale = await pool.image(for: other, session: session) }
         await Task.yield()
         doc.removePage(at: 1)
-        let stale = await pending.value
-        XCTAssertNil(stale)
+        await pending.value
+        XCTAssertNil(holder.stale)
     }
 }
 
@@ -72,10 +81,12 @@ extension RenderBudgetTests {
         let doc = FieldGuide.make()
         let session = DocumentSession(document: doc, lease: nil)
         let pages = (0..<doc.pageCount).compactMap(doc.page(at:))
-        let requests = pages.map { page in Task { await session.previews.image(for: page, session: session) } }
+        let requests = pages.map { page in
+            Task { @MainActor in _ = await session.previews.image(for: page, session: session) }
+        }
         await Task.yield()
         session.previews.close()
-        for request in requests { _ = await request.value }
+        for request in requests { await request.value }
         let closed = await session.previews.image(for: try XCTUnwrap(pages.first), session: session)
         XCTAssertNil(closed)
     }
