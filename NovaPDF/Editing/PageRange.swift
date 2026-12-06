@@ -12,10 +12,10 @@ enum CropScope: String, CaseIterable, Identifiable {
 }
 
 struct CropInsets: Equatable, Sendable {
-    var top: CGFloat = 0
-    var bottom: CGFloat = 0
-    var left: CGFloat = 0
-    var right: CGFloat = 0
+    var top: Double = 0
+    var bottom: Double = 0
+    var left: Double = 0
+    var right: Double = 0
 }
 
 enum PageRange {
@@ -63,10 +63,10 @@ extension PDFController {
             let geometry = try PageGeometryEngine(page)
             let display = geometry.displayBounds
             let croppedDisplay = CGRect(
-                x: display.minX + insets.left,
-                y: display.minY + insets.bottom,
-                width: display.width - insets.left - insets.right,
-                height: display.height - insets.top - insets.bottom
+                x: display.minX + CGFloat(insets.left),
+                y: display.minY + CGFloat(insets.bottom),
+                width: display.width - CGFloat(insets.left + insets.right),
+                height: display.height - CGFloat(insets.top + insets.bottom)
             )
             guard croppedDisplay.width >= 36, croppedDisplay.height >= 36 else {
                 throw WorkspaceError("第 \(n) 页裁剪后尺寸过小（至少需保留 36×36 点）。")
