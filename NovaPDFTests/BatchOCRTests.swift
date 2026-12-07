@@ -24,6 +24,8 @@ final class BatchOCRTests: XCTestCase {
         XCTAssertTrue(pdf.hasTextLayer)
         pdf.undo.undo()
         XCTAssertFalse(pdf.hasTextLayer)
+        let pagesBeforeCancel = try (1...2).map(pdf.page)
+        let revisionBeforeCancel = pdf.revision
         var cancelledAt = [Int]()
         let job = Task { @MainActor in
             try await BatchOCREngine().run(numbers: [1, 2], scansOnly: true) { number in
@@ -35,7 +37,10 @@ final class BatchOCRTests: XCTestCase {
         }
         do { _ = try await job.value; XCTFail("Expected cancellation") } catch is CancellationError {}
         XCTAssertEqual(cancelledAt, [1])
-        XCTAssertFalse(pdf.hasTextLayer)
+        XCTAssertEqual(pdf.revision, revisionBeforeCancel)
+        for (index, originalPage) in pagesBeforeCancel.enumerated() {
+            XCTAssertTrue(try pdf.page(index + 1) === originalPage)
+        }
     }
 
     @MainActor func testEditingApprovalAndUndo() async throws {
