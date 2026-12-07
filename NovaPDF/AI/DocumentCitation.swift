@@ -51,7 +51,16 @@ extension PDFController {
         let reader = view
         let selected = document.allowsCopying ? quote.flatMap { try? exactSelection($0, on: page) } : nil
         let bounds = selected?.bounds(for: page).intersection(page.bounds(for: .cropBox))
-        jump(page, rect: bounds.flatMap { $0.isNull || $0.isEmpty ? nil : $0 })
+        let target = bounds.flatMap { $0.isNull || $0.isEmpty ? nil : $0 }
+        jump(page, rect: target)
+        if let target, let scroll = reader.documentView?.enclosingScrollView {
+            let clip = scroll.contentView
+            let rect = clip.convert(reader.convert(target, from: page), from: reader)
+            var centered = clip.bounds
+            centered.origin = CGPoint(x: rect.midX - centered.width / 2, y: rect.midY - centered.height / 2)
+            clip.scroll(to: clip.constrainBoundsRect(centered).origin)
+            scroll.reflectScrolledClipView(clip)
+        }
         let lines = selected?.selectionsByLine().map { $0.bounds(for: page) } ?? []
         reader.pulseCitation(on: page, bounds: lines)
     }

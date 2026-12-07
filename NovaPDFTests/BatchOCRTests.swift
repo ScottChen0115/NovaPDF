@@ -24,13 +24,17 @@ final class BatchOCRTests: XCTestCase {
         XCTAssertTrue(pdf.hasTextLayer)
         pdf.undo.undo()
         XCTAssertFalse(pdf.hasTextLayer)
+        var cancelledAt = [Int]()
         let job = Task { @MainActor in
             try await BatchOCREngine().run(numbers: [1, 2], scansOnly: true) { number in
                 try XCTUnwrap(pdf.session.searchSource(at: number - 1))
-            } progress: { _, _ in XCTFail("Cancelled batch must not report progress") }
+            } progress: { completed, _ in
+                cancelledAt.append(completed)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
         }
-        job.cancel()
         do { _ = try await job.value; XCTFail("Expected cancellation") } catch is CancellationError {}
+        XCTAssertEqual(cancelledAt, [1])
         XCTAssertFalse(pdf.hasTextLayer)
     }
 

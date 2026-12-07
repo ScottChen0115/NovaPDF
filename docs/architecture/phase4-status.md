@@ -13,4 +13,15 @@
 
 新增宿主测试覆盖检索排序、范围、重排和取消，供应商 JSON 请求与 Anthropic SSE 重放，引用解析与 PDFView 定位，以及 OCR 识别、审批和撤销。构建仍使用 Swift 6 且无外部运行时依赖。真实付费模型接入和不同模型的图像理解质量需使用用户自己的配置验证。检索向量是否可用取决于系统和语言模型，完整范围的首次检索需要扫描所选页，OCR 嵌入的最后提交时间取决于实际识别页数。
 
+## 本机验收
+
+在 Apple Silicon、macOS 27.0.1、Xcode 27.2 上构建 Debug 和 arm64/x86_64 Release，两份日志均无编译警告。82 项宿主测试全部通过。1,500 页样本首次显示 0.199 秒，同进程重开 0.180 秒。
+
+| 纸张主题 | 60 Hz 回调工作耗时 p95 | 120 Hz 回调工作耗时 p95 |
+|---|---:|---:|
+| 纯净原稿 | 1.78 ms | 1.12 ms |
+| 智能深色 | 1.03 ms | 1.05 ms |
+
+以上为本机完整套件中的一次实测。该轮两种主题均未检测到缺失的显示回调时隙。该指标衡量回调执行与间隔，实际屏幕呈现需另测。macOS 15 的 Xcode 16.4 结果可在 [GitHub Actions 工作流](https://github.com/ScottChen0115/NovaPDF/actions/workflows/macos-ci.yml?query=branch%3Aphase4%2Fai-deep-integration) 按提交核对。
+
 协议参考见 [DeepSeek Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)、[Anthropic Streams](https://platform.claude.com/docs/en/build-with-claude/streaming) 与 [GitHub macOS 15 工具列表](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md)。
