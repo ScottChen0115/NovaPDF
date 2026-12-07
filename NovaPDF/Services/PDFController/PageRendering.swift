@@ -41,6 +41,41 @@ enum PageRendering {
         guard let image = ctx.makeImage() else { throw WorkspaceError("页面渲染失败。") }
         return image
     }
+    /// Renders the visible page while burning opaque black bars over any pending
+    /// redaction overlays so Vision OCR and multimodal page images can never read
+    /// through translucent redaction previews.
+    static func sanitizedImage(_ page: PDFPage, scale: CGFloat = 2) throws -> CGImage {
+        let redactions = page.annotations.filter(\.isRedaction)
+        guard !redactions.isEmpty else { return try image(page, scale: scale) }
+        let geometry = try PageGeometryEngine(page)
+        let bounds = geometry.displayBounds
+        guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else {
+            throw WorkspaceError("页面边界无效。")
+        }
+        let factor = min(
+            scale, 8192 / max(bounds.width, bounds.height), sqrt(24_000_000 / (bounds.width * bounds.height)))
+        let ctx = try context(
+            width: max(1, Int(ceil(bounds.width * factor))), height: max(1, Int(ceil(bounds.height * factor))))
+        ctx.scaleBy(x: CGFloat(ctx.width) / bounds.width, y: CGFloat(ctx.height) / bounds.height)
+        ctx.setFillColor(NSColor.white.cgColor)
+        ctx.fill(bounds)
+        for item in redactions { item.shouldDisplay = false }
+        defer { for item in redactions { item.shouldDisplay = true } }
+        ctx.saveGState()
+        let rotated = page.bounds(for: .cropBox).applying(page.transform(for: .cropBox)).standardized
+        ctx.translateBy(x: -rotated.minX, y: -rotated.minY)
+        page.draw(with: .cropBox, to: ctx)
+        ctx.restoreGState()
+        ctx.saveGState()
+        ctx.setFillColor(NSColor.black.cgColor)
+        for item in redactions {
+            let rect = item.bounds.insetBy(dx: -1.5, dy: -1.5).applying(geometry.toDisplay).standardized
+            ctx.fill(rect)
+        }
+        ctx.restoreGState()
+        guard let image = ctx.makeImage() else { throw WorkspaceError("页面渲染失败。") }
+        return image
+    }
     static func paper(on page: PDFPage, near rect: CGRect) -> NSColor {
         // Sample a narrow ring of page-space pixels outside the glyph bounds.
         let region = rect.insetBy(dx: -2, dy: -2)

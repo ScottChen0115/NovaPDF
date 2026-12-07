@@ -70,4 +70,28 @@ final class RedactionTests: XCTestCase {
         let negativeReport = ExportVerifier.verify(url: unredactedURL, expectedPageCount: 2, plan: plan)
         XCTAssertFalse(negativeReport.passed)
     }
+
+    @MainActor func testPendingRedactionsAreSanitizedInKnowledgeTextOCRAndPageVision() throws {
+        let doc = try makeSensitiveFixture()
+        let pdf = PDFController(document: doc, name: "机密合同.pdf", undo: UndoManager())
+        _ = try pdf.markRedactions(matching: "CONFIDENTIAL_SECRET_9981")
+
+        let page1 = try pdf.page(1)
+        let sanitizedText = PageWorker.extractSanitizedText(from: page1)
+        XCTAssertFalse(sanitizedText.contains("CONFIDENTIAL_SECRET_9981"))
+        XCTAssertTrue(sanitizedText.contains("[已脱敏]"))
+        XCTAssertTrue(sanitizedText.contains("Public header on page 1"))
+
+        let bitmap = try PageRendering.sanitizedImage(page1, scale: 2)
+        let (box, transform) = try PageRendering.geometry(page1)
+        let ocrText = try PageRendering.recognizeBitmap(bitmap, box: box, transform: transform).map(\.text).joined(separator: "\n")
+        XCTAssertFalse(ocrText.contains("CONFIDENTIAL_SECRET_9981"))
+        XCTAssertFalse(try PageVision.jpeg(page1, crop: nil).isEmpty)
+
+        // Mask + FreeText inline replacement keeps the page searchable with the replacement text.
+        _ = try pdf.replacePDFText(pageNumber: 2, target: "Public vector text", replacement: "Updated clause", all: false)
+        let page2Text = PageWorker.extractSanitizedText(from: try pdf.page(2))
+        XCTAssertFalse(page2Text.contains("Public vector text"))
+        XCTAssertTrue(page2Text.contains("Updated clause"))
+    }
 }

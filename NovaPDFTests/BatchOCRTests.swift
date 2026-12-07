@@ -86,4 +86,23 @@ final class BatchOCRTests: XCTestCase {
         pdf.undo.undo()
         XCTAssertEqual(pdf.outline.first?.title, "Renamed")
     }
+
+    @MainActor func testBatchOCRSkipsInteractiveLinkPageWhileRecognizingPlainScanPages() async throws {
+        let url = DocumentFixture.url()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DocumentFixture.write(to: url, pages: 2)
+        let original = try XCTUnwrap(PDFDocument(url: url))
+        let scanned = try XCTUnwrap(PDFDocument(data: PageRendering.flattened(original)))
+        let link = PDFAnnotation(bounds: CGRect(x: 20, y: 20, width: 80, height: 20), forType: .link, withProperties: nil)
+        link.url = URL(string: "https://example.com")
+        try XCTUnwrap(scanned.page(at: 0)).addAnnotation(link)
+        let pdf = PDFController(document: scanned, name: "interactive-scan", undo: UndoManager())
+        let batches = try await BatchOCREngine().run(numbers: [1, 2], scansOnly: true) { number in
+            try XCTUnwrap(pdf.session.searchSource(at: number - 1))
+        } progress: { _, _ in }
+        XCTAssertEqual(batches.map(\.0), [2])
+        try pdf.embedOCRTextLayer(batches.map { (try pdf.page($0.0), $0.1) })
+        XCTAssertTrue(try pdf.page(1).annotations.contains { $0.type == "Link" })
+        XCTAssertFalse((try pdf.page(2).string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
 }

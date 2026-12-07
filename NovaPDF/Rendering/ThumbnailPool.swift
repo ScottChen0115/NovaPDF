@@ -45,8 +45,11 @@ actor PageWorker {
             guard let (doc, index) = page(source), let pdfPage = doc.page(at: index) else {
                 throw WorkspaceError("无法读取 OCR 页面。")
             }
-            if onlyScans, !(pdfPage.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [] }
-            let bitmap = try PageRendering.image(pdfPage)
+            if onlyScans {
+                if pdfPage.annotations.contains(where: { $0.type == "Widget" || $0.type == "Link" }) { return [] }
+                if !(pdfPage.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [] }
+            }
+            let bitmap = try PageRendering.sanitizedImage(pdfPage)
             let (box, transform) = try PageRendering.geometry(pdfPage)
             return try PageRendering.recognizeBitmap(bitmap, box: box, transform: transform)
         }
@@ -66,10 +69,56 @@ actor PageWorker {
         try Task.checkCancellation()
         recycleSearchReader(source)
         return autoreleasepool {
-            guard let (doc, position) = page(source), let page = doc.page(at: position),
-                  !page.annotations.contains(where: { $0.novaRole == "redaction" || $0.novaRole == "mask" }) else { return "" }
-            return page.string ?? ""
+            guard let (doc, position) = page(source), let page = doc.page(at: position) else { return "" }
+            return Self.extractSanitizedText(from: page)
         }
+    }
+
+    static func extractSanitizedText(from page: PDFPage) -> String {
+        let base = page.string ?? ""
+        let covered = page.annotations.filter { $0.isRedaction || $0.novaRole == "mask" }
+        guard !covered.isEmpty else { return base }
+        let mutable = NSMutableString(string: base)
+        var spans = [(range: NSRange, placeholder: String)]()
+        for item in covered {
+            let placeholder = item.isRedaction ? "[已脱敏]" : ""
+            guard let sel = page.selection(for: item.bounds.insetBy(dx: -1.5, dy: -1.5)) else { continue }
+            let count = sel.numberOfTextRanges(on: page)
+            for i in 0..<count {
+                let r = sel.range(at: i, on: page)
+                if r.location != NSNotFound, r.length > 0, NSMaxRange(r) <= mutable.length {
+                    spans.append((r, placeholder))
+                }
+            }
+        }
+        // Merge overlapping covered ranges, prioritizing redaction placeholder over mask blanking.
+        let sorted = spans.sorted { a, b in
+            a.range.location == b.range.location ? a.range.length > b.range.length : a.range.location < b.range.location
+        }
+        var merged = [(range: NSRange, placeholder: String)]()
+        for span in sorted {
+            if let last = merged.last, span.range.location <= NSMaxRange(last.range) {
+                let end = max(NSMaxRange(last.range), NSMaxRange(span.range))
+                let combined = NSRange(location: last.range.location, length: end - last.range.location)
+                let label = (last.placeholder.isEmpty && span.placeholder.isEmpty) ? "" : "[已脱敏]"
+                merged[merged.count - 1] = (combined, label)
+            } else {
+                merged.append(span)
+            }
+        }
+        for span in merged.reversed() {
+            mutable.replaceCharacters(in: span.range, with: span.placeholder)
+        }
+        var result = mutable as String
+        let replacements = page.annotations
+            .filter { $0.type == "FreeText" && !$0.isRedaction && $0.novaRole != "mask" && $0.novaRole != "watermark" && $0.novaRole != "folio" }
+            .compactMap { $0.contents?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !replacements.isEmpty {
+            let joined = replacements.joined(separator: "\n")
+            result = result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? joined : result + "\n" + joined
+        }
+        return result
     }
 
     private var filePagesSearched = 0

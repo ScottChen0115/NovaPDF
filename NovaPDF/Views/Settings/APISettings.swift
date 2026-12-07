@@ -34,13 +34,16 @@ struct SettingsView: View {
                     base = kind.base
                     model = kind.models[0]
                     custom = ""
-                    vision = false
+                    vision = kind.defaultVision(for: kind.models[0])
                     loadKey()
                 }
                 TextField("接口地址", text: $base)
                     .onChange(of: base) { _, _ in loadKey() }
                 Picker("模型", selection: $model) {
                     ForEach(provider.models + ["自定义"], id: \.self) { Text($0) }
+                }
+                .onChange(of: model) { _, next in
+                    if next != "自定义" { vision = provider.defaultVision(for: next) }
                 }
                 if model == "自定义" { TextField("模型标识", text: $custom) }
                 SecureField(provider.requiresAPIKey ? "API 密钥" : "API 密钥（本地可留空）", text: $key)

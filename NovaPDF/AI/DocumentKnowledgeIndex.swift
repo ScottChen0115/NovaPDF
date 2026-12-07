@@ -44,6 +44,8 @@ actor DocumentKnowledgeIndex {
     private var sentences = [NLLanguage: NLEmbedding]()
     private var words = [NLLanguage: NLEmbedding]()
     private var examined = Set<NLLanguage>()
+    private let tokenizer = NLTokenizer(unit: .word)
+    private let tagger = NLTagger(tagSchemes: [.lemma])
     private let semantic: Bool
 
     init(semantic: Bool = true) { self.semantic = semantic }
@@ -56,8 +58,8 @@ actor DocumentKnowledgeIndex {
         var entries = [Entry]()
         for chunk in Self.chunks(text, on: page) {
             try Task.checkCancellation()
-            let tokens = Self.tokens(chunk.text)
             let language = Self.language(chunk.text)
+            let tokens = tokenize(chunk.text, language: language)
             entries.append(Entry(chunk: chunk, terms: Self.frequencies(tokens), length: tokens.count,
                                  vector: vector(chunk.text, tokens: tokens, language: language), language: language))
         }
@@ -67,7 +69,9 @@ actor DocumentKnowledgeIndex {
     func search(_ query: String, top: Int = 6, stamps: [Int: Stamp]) throws -> [RetrievalHit] {
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
-        let terms = Set(Self.tokens(query))
+        let language = Self.language(query)
+        let tokens = tokenize(query, language: language)
+        let terms = Set(tokens)
         guard !terms.isEmpty else { return [] }
         let entries = stamps.keys.sorted().flatMap { page -> [Entry] in
             guard let item = pages[page], item.stamp == stamps[page] else { return [] }
@@ -82,8 +86,6 @@ actor DocumentKnowledgeIndex {
             for term in terms where entry.terms[term] != nil { frequency[term, default: 0] += 1 }
         }
         let average = max(1, Double(total) / Double(entries.count))
-        let tokens = Self.tokens(query)
-        let language = Self.language(query)
         let queryVector = vector(query, tokens: tokens, language: language)
         var lexical = [(Int, Double)](), similarity = [(Int, Double)]()
         for (i, entry) in entries.enumerated() {
@@ -143,12 +145,10 @@ actor DocumentKnowledgeIndex {
         return detected == .simplifiedChinese || detected == .traditionalChinese ? .simplifiedChinese : .english
     }
 
-    private static func tokens(_ text: String) -> [String] {
+    private func tokenize(_ text: String, language: NLLanguage) -> [String] {
         let lower = text.lowercased()
-        let tokenizer = NLTokenizer(unit: .word)
         tokenizer.string = lower
-        tokenizer.setLanguage(language(text))
-        let tagger = NLTagger(tagSchemes: [.lemma])
+        tokenizer.setLanguage(language)
         tagger.string = lower
         var result = [String]()
         tokenizer.enumerateTokens(in: lower.startIndex..<lower.endIndex) { range, _ in

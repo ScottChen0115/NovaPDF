@@ -33,6 +33,17 @@ enum LLMProviderKind: String, CaseIterable, Identifiable, Sendable {
     var supportsThinkingField: Bool { self == .deepSeek }
     var supportsVision: Bool { self != .deepSeek }
     var requiresAPIKey: Bool { self != .ollama }
+    func defaultVision(for model: String) -> Bool {
+        guard supportsVision else { return false }
+        let lower = model.lowercased()
+        switch self {
+        case .deepSeek: return false
+        case .openAI: return lower.contains("gpt-4o") || lower.contains("gpt-5") || lower.contains("vision")
+        case .anthropic: return lower.contains("claude-")
+        case .openAICompatible: return lower.contains("gpt-4o") || lower.contains("gpt-5") || lower.contains("claude-") || lower.contains("gemini") || lower.contains("vision") || lower.contains("-vl")
+        case .ollama: return lower.contains("-vl") || lower.contains("llava") || lower.contains("vision") || lower.contains("minicpm-v")
+        }
+    }
 }
 
 enum ProviderPayload {

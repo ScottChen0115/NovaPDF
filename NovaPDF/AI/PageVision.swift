@@ -6,7 +6,7 @@ enum PageVision {
     static func jpeg(_ page: PDFPage, crop: CGRect?) throws -> Data {
         let geometry = try PageGeometryEngine(page)
         let size = geometry.displayedSize
-        let image = try PageRendering.image(page, scale: 1536 / max(size.width, size.height))
+        let image = try PageRendering.sanitizedImage(page, scale: 1536 / max(size.width, size.height))
         try Task.checkCancellation()
         let visible: CGImage
         if let crop {

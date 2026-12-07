@@ -29,13 +29,27 @@ extension PDFController {
                   numbers.allSatisfy({ $0 > 0 && $0 <= count }) else {
                 throw WorkspaceError("请选择有效页码，并确认文档允许 OCR 与编辑。")
             }
+            var eligible = [Int]()
+            var skippedInteractive = 0
+            for number in numbers {
+                let p = try page(number)
+                if p.annotations.contains(where: { $0.type == "Widget" || $0.type == "Link" }) {
+                    skippedInteractive += 1
+                } else {
+                    eligible.append(number)
+                }
+            }
+            guard !eligible.isEmpty else {
+                throw WorkspaceError("所选页面包含链接或表单控件，已保留原页，无法嵌入 OCR 文字层。")
+            }
             let revision = self.revision
-            ocrProgress = (0, numbers.count)
+            let skipped = skippedInteractive
+            ocrProgress = (0, eligible.count)
             ocrTask = Task { [weak self] in
                 guard let self else { return }
                 defer { ocrTask = nil; ocrProgress = nil }
                 do {
-                    let batches = try await BatchOCREngine().run(numbers: numbers, scansOnly: true) { number in
+                    let batches = try await BatchOCREngine().run(numbers: eligible, scansOnly: true) { number in
                         guard !self.sessionClosed, self.revision == revision, let source = self.session.searchSource(at: number - 1) else {
                             throw WorkspaceError("识别期间文档已改变，请重新开始。")
                         }
@@ -45,7 +59,10 @@ extension PDFController {
                     }
                     try Task.checkCancellation()
                     guard !sessionClosed, self.revision == revision else { throw WorkspaceError("识别期间文档已改变。") }
-                    guard !batches.isEmpty else { throw WorkspaceError("所选页面已有文字层，或未识别出文字。") }
+                    guard !batches.isEmpty else {
+                        let suffix = skipped > 0 ? "（已自动跳过 \(skipped) 页含链接或表单控件的页面）" : ""
+                        throw WorkspaceError("所选页面已有文字层，或未识别出文字。\(suffix)")
+                    }
                     try embedOCRTextLayer(batches.map { (try page($0.0), $0.1) })
                     then?(batches.count)
                 } catch {

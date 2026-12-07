@@ -27,6 +27,18 @@ enum PendingApproval: Equatable {
             return "将第 \(page) 页\(region ? "选区" : "整页")的图像发送至 \(host)。"
         }
     }
+    var isDestructive: Bool {
+        if case .deletePages = self { return true }
+        return false
+    }
+    var confirmTitle: String {
+        switch self {
+        case .deletePages: "确认删除"
+        case .cropPages(_, let insets): insets == nil ? "确认重置" : "确认裁剪"
+        case .markRedactions: "确认标记"
+        case .sharePageImage: "允许发送"
+        }
+    }
     private static func describe(_ pages: [Int]) -> String {
         "第 " + pages.prefix(18).map(String.init).joined(separator: "、") + (pages.count > 18 ? " 等页" : " 页")
     }

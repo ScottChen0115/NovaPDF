@@ -45,10 +45,13 @@ struct MessageRow: Identifiable {
     }
     func start(_ prompt: String, config: APIConfiguration) {
         guard !busy else { return }
-        if let (provider, endpoint, model) = connection,
-           provider != config.provider || endpoint != config.endpoint || model != config.model {
-            notice = "模型或接口已切换，请开启新对话。"
-            return
+        if let (provider, _, _) = connection, provider != config.provider {
+            // Strip provider-specific opaque thinking/signature blocks so the conversation
+            // can continue seamlessly across providers without protocol errors.
+            for i in history.indices where history[i].role == "assistant" {
+                history[i].anthropicBlocks = nil
+                history[i].finishReasoningTurn()
+            }
         }
         connection = (config.provider, config.endpoint, config.model)
         let thinking = deep
@@ -141,6 +144,11 @@ struct MessageRow: Identifiable {
         case "highlight_passage", "add_page_note": return "文档助手正在批注\(target)…"
         case "organize_pages": return "文档助手正在整理页面…"
         case "jump_to_page": return "文档助手正在前往\(target)…"
+        case "semantic_search_pdf": return "文档助手正在语义检索文档…"
+        case "inspect_page_visual": return "文档助手正在查看\(target)图像…"
+        case "mark_redactions": return "文档助手正在扫描待脱敏内容…"
+        case "edit_outline": return "文档助手正在更新目录书签…"
+        case "crop_pages": return "文档助手正在裁剪页面…"
         default: return "文档助手正在查看\(target)…"
         }
     }

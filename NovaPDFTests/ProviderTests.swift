@@ -52,4 +52,17 @@ final class ProviderTests: XCTestCase {
         XCTAssertEqual(result["tool_use_id"] as? String, "t1")
         XCTAssertEqual((result["content"] as? [[String: Any]])?.last?["type"] as? String, "image")
     }
+
+    func testDefaultVisionAndApprovalSemantics() {
+        XCTAssertTrue(LLMProviderKind.openAI.defaultVision(for: "gpt-4o"))
+        XCTAssertTrue(LLMProviderKind.anthropic.defaultVision(for: "claude-sonnet-4-6"))
+        XCTAssertTrue(LLMProviderKind.ollama.defaultVision(for: "qwen3-vl"))
+        XCTAssertFalse(LLMProviderKind.ollama.defaultVision(for: "qwen3"))
+        XCTAssertFalse(LLMProviderKind.deepSeek.defaultVision(for: "deepseek-chat"))
+
+        XCTAssertTrue(PendingApproval.deletePages([1]).isDestructive)
+        XCTAssertFalse(PendingApproval.sharePageImage(page: 1, region: false, host: "api.openai.com").isDestructive)
+        XCTAssertFalse(PendingApproval.markRedactions(pattern: "secret", matchCount: 2).isDestructive)
+        XCTAssertFalse(PendingApproval.cropPages(pages: [1, 2], insets: nil).isDestructive)
+    }
 }

@@ -2,15 +2,45 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct AgentPanel: View {
+    @AppStorage("apiProvider") private var providerRaw = LLMProviderKind.deepSeek.rawValue
     @AppStorage("apiModel") private var model = APISettings.models[0]
+    @AppStorage("apiVision") private var vision = false
     @Bindable var agent: AgentSession
     @State private var isPinned = true
     @FocusState private var composing: Bool
+    private var activeProvider: LLMProviderKind { LLMProviderKind(rawValue: providerRaw) ?? .deepSeek }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "sparkles").foregroundStyle(.indigo).font(.system(size: 15, weight: .medium))
-                VStack(alignment: .leading, spacing: 2) { Text("文档助手").font(.headline); Text(model).font(DesignTokens.metric).foregroundStyle(.secondary) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("文档助手").font(.headline)
+                    Menu {
+                        ForEach(activeProvider.models, id: \.self) { candidate in
+                            Button {
+                                model = candidate
+                                vision = activeProvider.defaultVision(for: candidate)
+                            } label: {
+                                if candidate == model {
+                                    Label(candidate, systemImage: "checkmark")
+                                } else {
+                                    Text(candidate)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("更多模型与供应商设置…") {
+                            (NSApp.delegate as? ApplicationDelegate)?.showSettings()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(model).font(DesignTokens.metric).lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+                        }.foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .disabled(agent.busy)
+                }
                 Spacer()
                 IconButton("square.and.pencil", "新对话") { agent.reset() }
                     .disabled(agent.rows.isEmpty && !agent.busy && agent.notice == nil)
@@ -49,9 +79,16 @@ struct AgentPanel: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(request.title).font(.headline)
                     Text(request.detail).font(.caption.monospaced())
-                    HStack { Button("取消") { agent.decide(false) }; Button("确认", role: .destructive) { agent.decide(true) } }
+                    HStack {
+                        Button("取消") { agent.decide(false) }
+                        if request.isDestructive {
+                            Button(request.confirmTitle, role: .destructive) { agent.decide(true) }
+                        } else {
+                            Button(request.confirmTitle) { agent.decide(true) }.buttonStyle(.borderedProminent)
+                        }
+                    }
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10)).padding(12)
+                    .background((request.isDestructive ? Color.orange : Color.indigo).opacity(0.1), in: RoundedRectangle(cornerRadius: 10)).padding(12)
             }
             if let notice = agent.notice { Text(notice).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).padding(12) }
             hairline
