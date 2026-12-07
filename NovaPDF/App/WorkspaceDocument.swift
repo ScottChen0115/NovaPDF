@@ -172,6 +172,7 @@ final class WorkspaceDocument: NSDocument {
     @objc func exportRedacted(_ sender: Any?) { pdf.exportRedactedCopy() }
     @objc func exportFlat(_ sender: Any?) { pdf.view.finishInline(); pdf.exportFlattened() }
     @objc func printPDF(_ sender: Any?) { pdf.view.finishInline(); pdf.view.print(with: NSPrintInfo.shared, autoRotate: true) }
+    @objc func openBatchOCR(_ sender: Any?) { pdf.sheet = .batchOCR }
     @objc func findInPDF(_ sender: Any?) { pdf.openFind() }
     @objc func goBackInPDF(_ sender: Any?) { pdf.view.goBack(sender) }
     @objc func goForwardInPDF(_ sender: Any?) { pdf.view.goForward(sender) }

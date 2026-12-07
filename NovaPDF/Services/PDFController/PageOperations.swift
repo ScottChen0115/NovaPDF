@@ -30,11 +30,14 @@ extension PDFController {
         default: throw WorkspaceError("未知的页面操作。")
         }
     }
-    func changeOrder(from before: [PDFPage], to after: [PDFPage], title: String) {
+    func changeOrder(from before: [PDFPage], to after: [PDFPage], title: String,
+                     applyOutline: (before: OutlineSnapshot, after: OutlineSnapshot)? = nil) {
         edit(title, delta: .order(before: before, after: after)) { [weak self] in
             self?.installOrder(after)
+            if let applyOutline { self?.document.outlineRoot = applyOutline.after.buildOutline() }
         } revert: { [weak self] in
             self?.installOrder(before)
+            if let applyOutline { self?.document.outlineRoot = applyOutline.before.buildOutline() }
         }
     }
     private func installOrder(_ pages: [PDFPage]) {

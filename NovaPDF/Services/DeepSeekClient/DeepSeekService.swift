@@ -15,6 +15,8 @@ struct ChatMessage: Codable, Sendable {
     var reasoning_content: String?
     var tool_calls: [ToolCall]?
     var tool_call_id: String?
+    var jpeg: Data?
+    var anthropicBlocks: Data?
     // Completed turns can omit reasoning in text-only requests. A later tool
     // request still needs the provider's exact bytes, including whitespace.
     private(set) var completedReasoning: String?
@@ -95,18 +97,31 @@ struct APIConfiguration: Sendable {
     let endpoint: URL
     let model: String
     let key: String
-    init(base: String, model: String, key: String) throws {
+    let provider: LLMProviderKind
+    let supportsVision: Bool
+    var supportsThinking: Bool {
+        provider.supportsThinkingField && (!providerExplicit || provider.models.contains(model))
+    }
+    private let providerExplicit: Bool
+
+    init(base: String, model: String, key: String, provider: LLMProviderKind? = nil, vision: Bool = false) throws {
+        let kind = provider ?? .deepSeek
         guard let url = URL(string: base.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(),
-              scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host)),
+              scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)),
               url.user == nil, url.password == nil,
               url.query == nil, url.fragment == nil else {
             throw WorkspaceError("请输入有效的 HTTPS 接口地址（本地服务可使用 http://localhost）。")
         }
         guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw WorkspaceError("请输入模型标识。") }
-        guard !key.isEmpty else { throw WorkspaceError("请在设置（⌘,）中添加 API 密钥。") }
+        let local = ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+        guard !key.isEmpty || (!kind.requiresAPIKey && local) else { throw WorkspaceError("请在设置（⌘,）中添加 API 密钥。") }
         let trimmedPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        self.endpoint = trimmedPath.hasSuffix("chat/completions") ? url : url.appendingPathComponent("chat/completions")
+        let path = kind == .anthropic ? (trimmedPath.isEmpty ? "v1/messages" : "messages") : "chat/completions"
+        self.endpoint = trimmedPath.hasSuffix(path) ? url : url.appendingPathComponent(path)
+        self.provider = kind
+        self.providerExplicit = provider != nil
+        self.supportsVision = kind.supportsVision && vision
         self.key = key
         self.model = model
     }
@@ -120,24 +135,19 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 struct DeepSeekService {
-    struct Payload: Encodable {
-        struct Thinking: Encodable { let type: String }
-        let model: String
-        let messages: [ChatMessage]
-        let thinking: Thinking
-        let stream = true
-        let tools: [ToolSchema]?
-    }
     static func request(config: APIConfiguration, history: [ChatMessage], thinking: Bool, tools: [ToolSchema]?) throws -> URLRequest {
         var request = URLRequest(url: config.endpoint)
         request.httpMethod = "POST"
-        request.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
+        if config.provider == .anthropic {
+            request.setValue(config.key, forHTTPHeaderField: "x-api-key")
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        } else if !config.key.isEmpty {
+            request.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 120
-        let messages = tools == nil ? history : history.map { $0.forToolReplay() }
-        request.httpBody = try JSONEncoder().encode(Payload(model: config.model, messages: messages,
-            thinking: .init(type: thinking ? "enabled" : "disabled"), tools: tools))
+        request.httpBody = try ProviderPayload.encode(config, history: history, tools: tools, thinking: thinking)
         return request
     }
     static func stream(config: APIConfiguration, history: [ChatMessage], thinking: Bool, tools: [ToolSchema]?,
@@ -153,16 +163,18 @@ struct DeepSeekService {
                 for try await byte in bytes { prefix.append(byte); if prefix.count >= 2048 { break } }
                 struct APIError: Decodable { struct Detail: Decodable { let message: String }; let error: Detail }
                 let detail = (try? JSONDecoder().decode(APIError.self, from: prefix))?.error.message ?? "请求失败。"
-                throw WorkspaceError("HTTP \(http.statusCode) · \(detail.replacingOccurrences(of: config.key, with: "••••"))")
+                throw WorkspaceError("HTTP \(http.statusCode) · \(config.key.isEmpty ? detail : detail.replacingOccurrences(of: config.key, with: "••••"))")
             }
             var assembly = StreamAssembly()
+            var anthropic = AnthropicStream()
             for try await line in bytes.lines {
                 try Task.checkCancellation()
-                if let (text, thought) = try assembly.accept(line), !text.isEmpty || !thought.isEmpty { await update(text, thought) }
-                if assembly.finished { break }
+                let delta = try config.provider == .anthropic ? anthropic.accept(line) : assembly.accept(line)
+                if let (text, thought) = delta, !text.isEmpty || !thought.isEmpty { await update(text, thought) }
+                if assembly.finished || anthropic.finished { break }
             }
             try Task.checkCancellation()
-            return try assembly.message()
+            return try config.provider == .anthropic ? anthropic.message() : assembly.message()
         } onCancel: { session.invalidateAndCancel() }
     }
 }

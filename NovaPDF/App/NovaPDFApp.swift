@@ -78,6 +78,7 @@ enum NovaPDFApp {
         for (title, selector, key) in [("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
             action(edit, title, selector, key)
         }
+        action(edit, "批量 OCR…", "openBatchOCR:")
         action(edit, "查找…", "findInPDF:", "f")
         let view = menu("显示")
         action(view, "切换侧边栏", "toggleSidebarPanel:", "s", modifiers: [.command, .control])

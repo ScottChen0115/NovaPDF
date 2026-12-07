@@ -38,13 +38,47 @@ actor PageWorker {
         }
     }
 
+    func recognize(_ source: PageSource, onlyScans: Bool = false) throws -> [OCRLine] {
+        try Task.checkCancellation()
+        recycleSearchReader(source)
+        return try autoreleasepool {
+            guard let (doc, index) = page(source), let pdfPage = doc.page(at: index) else {
+                throw WorkspaceError("无法读取 OCR 页面。")
+            }
+            if onlyScans, !(pdfPage.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [] }
+            let bitmap = try PageRendering.image(pdfPage)
+            let (box, transform) = try PageRendering.geometry(pdfPage)
+            return try PageRendering.recognizeBitmap(bitmap, box: box, transform: transform)
+        }
+    }
+
+    func visual(_ source: PageSource, crop: CGRect?) throws -> Data {
+        try Task.checkCancellation()
+        return try autoreleasepool {
+            guard let (doc, index) = page(source), let pdfPage = doc.page(at: index) else {
+                throw WorkspaceError("无法读取视觉页面。")
+            }
+            return try PageVision.jpeg(pdfPage, crop: crop)
+        }
+    }
+
+    func knowledgeText(_ source: PageSource) throws -> String {
+        try Task.checkCancellation()
+        recycleSearchReader(source)
+        return autoreleasepool {
+            guard let (doc, position) = page(source), let page = doc.page(at: position),
+                  !page.annotations.contains(where: { $0.novaRole == "redaction" || $0.novaRole == "mask" }) else { return "" }
+            return page.string ?? ""
+        }
+    }
+
     private var filePagesSearched = 0
 
     func search(_ needle: String, in source: PageSource) -> [NSRange] {
         guard let expression = try? SearchOptions().expression(needle) else { return [] }
         return search(expression, in: source)
     }
-    func search(_ expression: NSRegularExpression, in source: PageSource) -> [NSRange] {
+    private func recycleSearchReader(_ source: PageSource) {
         if case .file = source {
             // PDFKit retains decoded page text with the document. Reopen the
             // immutable generation periodically to bound a long search's footprint.
@@ -55,6 +89,10 @@ actor PageWorker {
             }
             filePagesSearched += 1
         }
+    }
+
+    func search(_ expression: NSRegularExpression, in source: PageSource) -> [NSRange] {
+        recycleSearchReader(source)
         return autoreleasepool {
             guard !Task.isCancelled, let (doc, index) = page(source), let page = doc.page(at: index) else { return [] }
             let text = page.string ?? ""

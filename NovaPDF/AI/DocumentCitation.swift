@@ -1,0 +1,94 @@
+import PDFKit
+import SwiftUI
+
+struct DocumentCitation: Equatable {
+    let page: Int
+    let quote: String?
+
+
+    var url: URL? {
+        var components = URLComponents()
+        components.scheme = "novapdf-cite"
+        components.host = "page"
+        components.path = "/\(page)"
+        components.queryItems = quote.map { [URLQueryItem(name: "q", value: $0)] }
+        return components.url
+    }
+
+    init(page: Int, quote: String?) { self.page = page; self.quote = quote }
+
+    init?(url: URL) {
+        guard url.scheme == "novapdf-cite", url.host == "page",
+              let page = Int(url.lastPathComponent), page > 0 else { return nil }
+        self.page = page
+        quote = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value
+    }
+
+    static func link(_ content: inout AttributedString) {
+        // Work on parsed runs so fenced and inline code, and existing links, stay intact.
+        let source = String(content.characters)
+        let pattern = /\[(?:[pP]\.?\s*([0-9]+)(?:\s+"([^"\n]{1,240})")?|第\s*([0-9]+)\s*页)\]/
+        for match in source.matches(of: pattern).reversed() {
+            let (_, first, quote, chinese) = match.output
+            guard let number = Int(first ?? chinese ?? ""), number > 0,
+                  let lower = AttributedString.Index(match.range.lowerBound, within: content),
+                  let upper = AttributedString.Index(match.range.upperBound, within: content),
+                  let url = DocumentCitation(page: number, quote: quote.map(String.init)).url else { continue }
+            let range = lower..<upper
+            guard content[range].runs.allSatisfy({
+                $0.link == nil && $0.inlinePresentationIntent?.contains(.code) != true
+            }) else { continue }
+            content[range].link = url
+            content[range].foregroundColor = .indigo
+            content[range].backgroundColor = .indigo.opacity(0.12)
+        }
+    }
+}
+
+extension PDFController {
+    func revealCitation(_ number: Int, quote: String?) {
+        guard let page = try? page(number) else { return }
+        let reader = view
+        let selected = document.allowsCopying ? quote.flatMap { try? exactSelection($0, on: page) } : nil
+        let bounds = selected?.bounds(for: page).intersection(page.bounds(for: .cropBox))
+        jump(page, rect: bounds.flatMap { $0.isNull || $0.isEmpty ? nil : $0 })
+        let lines = selected?.selectionsByLine().map { $0.bounds(for: page) } ?? []
+        reader.pulseCitation(on: page, bounds: lines)
+    }
+}
+
+extension ReadingView {
+    func pulseCitation(on page: PDFPage, bounds: [CGRect]) {
+        citationTask?.cancel()
+        let start = ProcessInfo.processInfo.systemUptime
+        citationPulse = (page, bounds, start)
+        overlay.needsDisplay = true
+        citationTask = Task { [weak self] in
+            let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            repeat {
+                try? await Task.sleep(for: .milliseconds(reduced ? 1200 : 33))
+                guard !Task.isCancelled, let self else { return }
+                self.overlay.needsDisplay = true
+            } while ProcessInfo.processInfo.systemUptime - start < 1.2
+            self?.citationPulse = nil
+        }
+    }
+
+    func drawCitation() {
+        guard let (page, rects, start) = citationPulse, visiblePages.contains(page) else { return }
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let alpha = reduced ? 0.26 : 0.14 + 0.22 * sin(.pi * min(1, elapsed / 1.2))
+        let crop = page.bounds(for: .cropBox)
+        let regions = rects.isEmpty ? [crop] : rects
+        for region in regions {
+            let hit = region.intersection(crop)
+            guard !hit.isNull, !hit.isEmpty else { continue }
+            let path = NSBezierPath(roundedRect: convert(hit, from: page), xRadius: 3, yRadius: 3)
+            if !rects.isEmpty { NSColor.systemIndigo.withAlphaComponent(alpha).setFill(); path.fill() }
+            NSColor.systemIndigo.withAlphaComponent(alpha + 0.25).setStroke()
+            path.lineWidth = 2
+            path.stroke()
+        }
+    }
+}

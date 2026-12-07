@@ -34,6 +34,10 @@ enum DocumentDelta {
     private(set) var lease: SnapshotLease?
     let annotations = AnnotationRegistry()
     let previews = ThumbnailPool()
+    let knowledge = DocumentKnowledgeIndex()
+    func knowledgeStamp(at index: Int) -> DocumentKnowledgeIndex.Stamp {
+        .init(order: orderRevision, page: slots[index]?.revision ?? 0)
+    }
     let searchWorker = PageWorker()
     private let records = NSMapTable<PDFPage, PageRecord>.weakToStrongObjects()
     @ObservationIgnored private var slots = [Int: PageRecord]()

@@ -30,6 +30,8 @@ final class PDFController: NSObject {
     var hasSelection = false
     var selectedText = ""
     var isLocked = false
+    var ocrProgress: (current: Int, total: Int)?
+    @ObservationIgnored var ocrTask: Task<Void, Never>?
     var exportProgress: (current: Int, total: Int)?
     var chosen: Set<Int> = []
     var error: String?
@@ -128,7 +130,12 @@ final class PDFController: NSObject {
         guard !document.isEncrypted, session.lease != nil else { return }
         Task { [session] in await session.annotations.prepare(session.lease) }
     }
+    private(set) var sessionClosed = false
     func closeSession() {
+        sessionClosed = true
+        Task { [knowledge = session.knowledge] in await knowledge.close() }
+        cancelBatchOCR()
+        primary.citationTask?.cancel(); secondary?.citationTask?.cancel()
         primary.themeLayer.reset(); secondary?.themeLayer.reset()
         session.annotations.discardSourceIndex()
         session.previews.close()

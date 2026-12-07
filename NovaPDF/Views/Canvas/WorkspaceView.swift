@@ -115,7 +115,13 @@ struct WorkspaceView: View {
                     }.buttonStyle(.plain).modifier(FloatingBar())
                 }
                 Spacer()
-                if let progress = pdf.exportProgress {
+                if let progress = pdf.ocrProgress {
+                    HStack(spacing: 10) {
+                        ProgressView(value: Double(progress.current), total: Double(progress.total)).frame(width: 68)
+                        Text("识别页面 \(progress.current) / \(progress.total)").font(.callout.monospacedDigit())
+                        Button("取消") { pdf.cancelBatchOCR() }.buttonStyle(.bordered)
+                    }.modifier(FloatingBar())
+                } else if let progress = pdf.exportProgress {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
                         Text("正在固化导出第 \(progress.current) / \(progress.total) 页…").font(.callout.monospacedDigit())

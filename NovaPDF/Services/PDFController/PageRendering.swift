@@ -138,6 +138,10 @@ enum PageRendering {
         }
     }
     static func embedTextLayer(on page: PDFPage, lines: [OCRLine]) throws -> PDFPage {
+        let annotations = page.annotations
+        guard !annotations.contains(where: { $0.type == "Widget" || $0.type == "Link" }) else {
+            throw WorkspaceError("含链接或表单控件的扫描页需保留原页，无法嵌入 OCR 文字层。")
+        }
         var mediaBox = page.bounds(for: .mediaBox)
         let storage = NSMutableData()
         guard let consumer = CGDataConsumer(data: storage),
@@ -147,7 +151,10 @@ enum PageRendering {
         output.beginPDFPage([kCGPDFContextMediaBox: boxData] as CFDictionary)
         output.saveGState()
         output.concatenate(page.transform(for: .mediaBox).inverted())
+        let displaysAnnotations = page.displaysAnnotations
+        page.displaysAnnotations = false
         page.draw(with: .mediaBox, to: output)
+        page.displaysAnnotations = displaysAnnotations
         output.restoreGState()
         output.saveGState()
         output.setTextDrawingMode(.invisible)
@@ -172,27 +179,17 @@ enum PageRendering {
         }
         result.setBounds(page.bounds(for: .cropBox), for: .cropBox)
         result.rotation = page.rotation
+        for annotation in annotations {
+            guard let copy = annotation.copy() as? PDFAnnotation else { throw WorkspaceError("无法保留扫描页批注。") }
+            result.addAnnotation(copy)
+        }
         return result
     }
     @MainActor static func recognize(_ page: PDFPage) async throws -> [OCRLine] {
         let bitmap = try image(page)
         let (box, transform) = try geometry(page)
         let job = Task.detached(priority: .userInitiated) {
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
-            request.usesLanguageCorrection = true
-            try Task.checkCancellation()
-            try VNImageRequestHandler(cgImage: bitmap).perform([request])
-            try Task.checkCancellation()
-            return (request.results ?? []).compactMap { observation -> OCRLine? in
-                guard let text = observation.topCandidates(1).first?.string else { return nil }
-                let b = observation.boundingBox
-                let display = CGRect(
-                    x: b.minX * box.width, y: b.minY * box.height, width: b.width * box.width,
-                    height: b.height * box.height)
-                return OCRLine(text: text, bounds: display.applying(transform.inverted()).standardized)
-            }
+            try recognizeBitmap(bitmap, box: box, transform: transform)
         }
         return try await withTaskCancellationHandler {
             try await job.value
@@ -200,6 +197,24 @@ enum PageRendering {
             job.cancel()
         }
     }
+    static func recognizeBitmap(_ bitmap: CGImage, box: CGRect, transform: CGAffineTransform) throws -> [OCRLine] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+        request.usesLanguageCorrection = true
+        try Task.checkCancellation()
+        try VNImageRequestHandler(cgImage: bitmap).perform([request])
+        try Task.checkCancellation()
+        return (request.results ?? []).compactMap { observation -> OCRLine? in
+            guard let text = observation.topCandidates(1).first?.string else { return nil }
+            let b = observation.boundingBox
+            let display = CGRect(
+                x: b.minX * box.width, y: b.minY * box.height, width: b.width * box.width,
+                height: b.height * box.height)
+            return OCRLine(text: text, bounds: display.applying(transform.inverted()).standardized)
+        }
+    }
+
 }
 extension PDFController {
     func exportFlattened() {
@@ -243,14 +258,22 @@ extension PDFController {
         guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制页面编辑。") }
         let original = (0..<count).compactMap(document.page(at:))
         var updated = original
-        var changed = false
+        var replacements = [ObjectIdentifier: PDFPage]()
         for (page, lines) in batches where !lines.isEmpty {
             guard let idx = original.firstIndex(where: { $0 === page }) else { continue }
-            updated[idx] = try PageRendering.embedTextLayer(on: page, lines: lines)
-            changed = true
+            let replacement = try PageRendering.embedTextLayer(on: page, lines: lines)
+            updated[idx] = replacement
+            replacements[ObjectIdentifier(page)] = replacement
         }
-        guard changed else { return }
-        changeOrder(from: original, to: updated, title: "嵌入可搜索文字层")
+        guard !replacements.isEmpty else { return }
+        let before = OutlineSnapshot.capture(document.outlineRoot)
+        func remap(_ node: OutlineSnapshot.Node) -> OutlineSnapshot.Node {
+            let replacement = node.page.flatMap { replacements[ObjectIdentifier($0)] }
+            return .init(title: node.title, page: replacement ?? node.page, point: node.point, children: node.children.map(remap))
+        }
+        let after = OutlineSnapshot(roots: before.roots.map(remap))
+        changeOrder(from: original, to: updated, title: "嵌入可搜索文字层",
+                    applyOutline: before.roots.isEmpty ? nil : (before, after))
     }
     func recognize(page: PDFPage) async throws -> [OCRLine] {
         guard document.allowsCopying else { throw WorkspaceError("此文档限制文字提取。") }

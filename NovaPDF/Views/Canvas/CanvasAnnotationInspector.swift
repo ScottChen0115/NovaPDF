@@ -5,6 +5,7 @@ extension ReadingView {
     fileprivate func paint() {
         guard let owner else { return }
         themeLayer.draw(in: self, pdf: owner)
+        drawCitation()
         if self === owner.view { owner.presentation.preview?.draw(in: self) }
         for page in visiblePages {
             NSColor.black.withAlphaComponent(0.22).setStroke()

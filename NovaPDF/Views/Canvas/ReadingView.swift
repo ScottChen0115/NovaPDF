@@ -2,6 +2,8 @@ import PDFKit
 import SwiftUI
 
 @MainActor final class ReadingView: PDFView {
+    var citationTask: Task<Void, Never>?
+    var citationPulse: (PDFPage, [CGRect], TimeInterval)?
     var routedModifiers: NSEvent.ModifierFlags?
     var handHeld = false
     var panStart: (CGPoint, CGRect)?

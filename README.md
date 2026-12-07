@@ -46,6 +46,16 @@ xcodebuild -scheme NovaPDF -destination 'platform=macOS' test
 
 工程验收与本机基准见[编辑工作台与真脱敏验证报告](docs/architecture/phase3-status.md)、[原生工作区验证报告](docs/architecture/phase2-status.md)和[文档底座验证报告](docs/architecture/phase1-status.md)。
 
+## 深度 AI 集成
+
+- 在设置中选择 DeepSeek、OpenAI、Anthropic、OpenAI 兼容接口或 Ollama，再测试连接。本机 Ollama 可留空 API 密钥。
+- 助手可在本地按关键词和语义检索段落。点击回复中的页码引用可在画布定位原文，完整对话可保存为 Markdown。
+- 启用支持图像输入的模型后，助手可请求查看整页或裁片。每次发送前会显示目标接口并请你确认。
+- 从「编辑 → 批量 OCR」选择当前页、指定范围或全书扫描页。识别在本机进行，可取消，写入的文字层可一次撤销。
+- 助手可编辑目录、按范围裁剪或预览脱敏匹配。批量裁剪和脱敏标记需要确认，真脱敏副本从画布手动导出。
+
+实现与验收见 [Phase 4 状态](docs/architecture/phase4-status.md)。
+
 ## 许可证
 
 本项目使用 [MIT 许可证](LICENSE)。

@@ -19,6 +19,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Select Xcode 16.4
+        run: sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
+
       - name: Show Xcode & Swift versions
         run: |
           xcodebuild -version
@@ -26,12 +29,16 @@ jobs:
 
       - name: Debug Build (Zero Warnings)
         run: |
-          xcodebuild -scheme NovaPDF -destination 'platform=macOS' build
+          set -o pipefail
+          xcodebuild -scheme NovaPDF -destination 'platform=macOS' build 2>&1 | tee "$RUNNER_TEMP/debug.log"
+          if grep -i 'warning:' "$RUNNER_TEMP/debug.log"; then exit 1; fi
 
       - name: Universal Release Build (arm64 + x86_64)
         run: |
+          set -o pipefail
           xcodebuild -scheme NovaPDF -configuration Release -destination 'platform=macOS' \
-            ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO build
+            ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO build 2>&1 | tee "$RUNNER_TEMP/release.log"
+          if grep -i 'warning:' "$RUNNER_TEMP/release.log"; then exit 1; fi
 
       - name: Run Hosted Unit Tests
         run: |

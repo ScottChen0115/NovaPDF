@@ -79,6 +79,12 @@ struct ToolSchema: Encodable, Sendable {
     }
 }
 struct ToolArguments: Decodable {
+    var top_k: Int?
+    var page_range: String?
+    var visual_crop: [Double]?
+    var path: [Int]?
+    var regex: Bool?
+    var insets: [Double]?
     var filter_type_or_text: String?
     var target_text: String?
     var new_text: String?

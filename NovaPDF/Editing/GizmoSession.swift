@@ -91,21 +91,46 @@ extension PDFController {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { throw WorkspaceError("请输入要脱敏标记的关键词。") }
         let regex = try options.expression(needle)
-        var added = [(PDFPage, PDFAnnotation)]()
+        var matches = [Int: [NSRange]]()
         for i in 0..<document.pageCount {
             guard let page = document.page(at: i), let text = page.string, !text.isEmpty else { continue }
-            let full = NSRange(location: 0, length: (text as NSString).length)
-            for match in regex.matches(in: text, range: full) where match.range.length > 0 {
-                guard let sel = page.selection(for: match.range) else { continue }
-                for line in sel.selectionsByLine() {
+            matches[i + 1] = regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map(\.range)
+        }
+        return try applyRedactionMatches(matches)
+    }
+
+    func previewRedactionMatches(_ pattern: String, options: SearchOptions) async throws -> [Int: [NSRange]] {
+        let expression = try options.expression(pattern)
+        let revision = self.revision
+        let worker = PageWorker()
+        var matches = [Int: [NSRange]]()
+        var total = 0
+        for offset in 0..<count {
+            try Task.checkCancellation()
+            guard !sessionClosed, revision == self.revision else { throw WorkspaceError("文档已改变，请重新匹配。") }
+            guard let source = session.searchSource(at: offset) else { continue }
+            let ranges = await worker.search(expression, in: source)
+            total += ranges.count
+            guard total <= 10_000 else { throw WorkspaceError("匹配超过 10,000 处，请缩小条件。") }
+            if !ranges.isEmpty { matches[offset + 1] = ranges }
+        }
+        return matches
+    }
+
+    func applyRedactionMatches(_ matches: [Int: [NSRange]]) throws -> Int {
+        try checkEditing()
+        var added = [(PDFPage, PDFAnnotation)]()
+        for number in matches.keys.sorted() {
+            let page = try page(number)
+            for range in matches[number, default: []] where range.length > 0 {
+                guard let selection = page.selection(for: range) else { continue }
+                for line in selection.selectionsByLine() {
                     let rect = line.bounds(for: page)
-                    guard !rect.isEmpty else { continue }
-                    let mark = InkBuilder.redactionAnnotation(rect: rect.insetBy(dx: -1, dy: -1))
-                    added.append((page, mark))
+                    if !rect.isEmpty { added.append((page, InkBuilder.redactionAnnotation(rect: rect.insetBy(dx: -1, dy: -1)))) }
                 }
             }
         }
-        guard !added.isEmpty else { throw WorkspaceError("未找到匹配「\(needle)」的文字。") }
+        guard !added.isEmpty else { throw WorkspaceError("未找到可标记的文字。") }
         add(added, title: "批量标记脱敏区域")
         return added.count
     }

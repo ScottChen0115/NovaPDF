@@ -54,8 +54,10 @@ extension PDFController {
     }
 
     func applyCrop(_ insets: CropInsets, scope: CropScope) throws {
+        try applyCrop(insets, numbers: targetPages(for: scope))
+    }
+    func applyCrop(_ insets: CropInsets, numbers: [Int]) throws {
         guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制页面裁剪。") }
-        let numbers = targetPages(for: scope)
         guard !numbers.isEmpty else { throw WorkspaceError("没有可裁剪的目标页面。") }
         var changes = [(page: PDFPage, before: CGRect, after: CGRect)]()
         for n in numbers {
@@ -84,8 +86,10 @@ extension PDFController {
     }
 
     func resetCrop(scope: CropScope) throws {
+        try resetCrop(numbers: targetPages(for: scope))
+    }
+    func resetCrop(numbers: [Int]) throws {
         guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制页面裁剪。") }
-        let numbers = targetPages(for: scope)
         let changes = try numbers.map { n -> (page: PDFPage, before: CGRect, after: CGRect) in
             let p = try self.page(n)
             return (p, p.bounds(for: .cropBox), p.bounds(for: .mediaBox))

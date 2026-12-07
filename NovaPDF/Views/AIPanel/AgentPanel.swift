@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct AgentPanel: View {
     @AppStorage("apiModel") private var model = APISettings.models[0]
@@ -13,6 +14,7 @@ struct AgentPanel: View {
                 Spacer()
                 IconButton("square.and.pencil", "新对话") { agent.reset() }
                     .disabled(agent.rows.isEmpty && !agent.busy && agent.notice == nil)
+                IconButton("square.and.arrow.up", "导出对话为 Markdown") { export() }.disabled(agent.rows.isEmpty)
                 IconButton("gearshape", "连接设置") { (NSApp.delegate as? ApplicationDelegate)?.showSettings() }
                 IconButton("sidebar.right", "收起助手") { agent.pdf.togglePanel(assistant: true) }
             }.padding(16)
@@ -23,8 +25,12 @@ struct AgentPanel: View {
                     Image(systemName: "doc.text.magnifyingglass").font(.system(size: 28, weight: .light))
                         .foregroundStyle(.indigo).accessibilityHidden(true)
                     Text("文档助手").font(.system(size: 20, weight: .semibold))
-                    Text("查找段落、修改文字，或一起审阅这份文档。")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    ForEach(scenarios, id: \.title) { scenario in
+                        Button(action: scenario.action) {
+                            Label(scenario.title, systemImage: scenario.icon)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.bordered).disabled(agent.busy || agent.pdf.isLocked)
+                    }
                 }.frame(maxWidth:.infinity).multilineTextAlignment(.center).padding(24)
                 Spacer()
             } else {
@@ -39,10 +45,10 @@ struct AgentPanel: View {
                     .contextMenu { Toggle("跟随回复", isOn: $isPinned) }
                 }
             }
-            if let numbers = agent.pendingDelete {
+            if let request = agent.pendingApproval {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("删除所选的 \(numbers.count) 页？").font(.headline)
-                    Text("第 " + numbers.map(String.init).joined(separator: "、") + " 页").font(.caption.monospaced())
+                    Text(request.title).font(.headline)
+                    Text(request.detail).font(.caption.monospaced())
                     HStack { Button("取消") { agent.decide(false) }; Button("确认", role: .destructive) { agent.decide(true) } }
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10)).padding(12)
@@ -102,6 +108,37 @@ struct AgentPanel: View {
             }.padding(16)
         }.background(.regularMaterial)
     }
+    private var scenarios: [(title: String, icon: String, action: () -> Void)] {
+        let pdf = agent.pdf
+        let reading: (String, String, () -> Void)
+        if pdf.hasTextLayer {
+            reading = ("按章节提炼要点", "list.bullet.rectangle", {
+                agent.send(pdf.outline.isEmpty ? "按页码范围提炼文档要点，注明已覆盖范围和引用。" : "按目录章节提炼要点，注明已覆盖范围和引用。")
+            })
+        } else {
+            reading = ("批量 OCR 并生成摘要", "text.viewfinder", {
+                pdf.startBatchOCR(Array(0..<pdf.count).map { $0 + 1 }) { _ in
+                    agent.send("用新生成的文字层总结文档，注明已覆盖范围和页码引用。")
+                }
+            })
+        }
+        return [
+            reading,
+            ("定位文档证据", "magnifyingglass", { agent.input = "请定位支持以下问题的原文并标注引用：" }),
+            ("智能排查敏感信息", pdf.pendingRedactionCount > 0 ? "eye.slash.fill" : "eye.slash",
+             { agent.send("请先排查文档中可能存在的敏感信息，报告类型和页码，不要输出完整敏感值。") })
+        ]
+    }
+
+    private func export() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        panel.nameFieldStringValue = "NovaPDF 对话.md"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try agent.markdownTranscript().write(to: url, atomically: true, encoding: .utf8) }
+        catch { agent.notice = error.localizedDescription }
+    }
+
     private var hairline: some View { Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1) }
 }
 private struct MessageView: View {
@@ -121,7 +158,7 @@ private struct MessageView: View {
                 if row.isUser {
                     Text(verbatim: row.text).textSelection(.enabled).lineSpacing(3)
                 } else {
-                    MarkdownReply(source: row.text).equatable()
+                    MarkdownReply(source: row.text, onCite: agent.pdf.revealCitation).equatable()
                 }
             }
             ForEach(row.actions) { action in

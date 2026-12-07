@@ -97,7 +97,7 @@ struct SelectionCard: View {
                 HStack { Text(answer.prompt.isEmpty ? "询问选段" : answer.prompt).font(.headline); Spacer()
                     IconButton("xmark","关闭") { pdf.dismissSelection() } }
                 if answer.prompt.isEmpty { TextField("输入问题", text: $question).textFieldStyle(.roundedBorder).onSubmit { answer.start(question, agent: agent) } }
-                if !answer.text.isEmpty { ScrollView { MarkdownReply(source: answer.text) }.frame(maxHeight: 160) }
+                if !answer.text.isEmpty { ScrollView { MarkdownReply(source: answer.text, onCite: pdf.revealCitation) }.frame(maxHeight: 160) }
                 if let message = answer.error { Text(message).font(.caption).foregroundStyle(.secondary) }
                 if answer.busy { HStack { ProgressView().controlSize(.small); Button("停止") { answer.stop() }.buttonStyle(.bordered).controlSize(.small) } }
                 else if !answer.text.isEmpty {

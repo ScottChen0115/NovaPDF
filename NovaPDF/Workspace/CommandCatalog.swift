@@ -50,6 +50,7 @@ struct WorkspaceCommand: Identifiable {
         add("页眉页脚","header footer ymyj","",permission) { pdf.inspectDecoration("folio") }
         add("插入图片","insert image crtp","",permission) { pdf.importImage() }
         add("签名印章","signature stamp qmyz","",permission) { pdf.sheet = .signature }
+        add("批量 OCR 并嵌入文字层", "batch OCR") { pdf.sheet = .batchOCR }
         add("文字识别","ocr wzsb") { pdf.sheet = .ocr }
         add("导出真脱敏副本","export redacted safe tm","") { pdf.exportRedactedCopy() }
         add("固化导出","export flatten ghdc","⇧⌥⌘S") { pdf.exportFlattened() }

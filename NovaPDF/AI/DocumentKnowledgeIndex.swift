@@ -1,0 +1,184 @@
+import Foundation
+import NaturalLanguage
+
+struct DocumentChunk: Codable, Equatable, Sendable {
+    let pageNumber: Int
+    let chunkIndex: Int
+    let text: String
+    var snippet: String { String(text.prefix(180)) }
+}
+
+struct RetrievalHit: Encodable, Sendable {
+    let chunk: DocumentChunk
+    let score: Double
+
+    enum CodingKeys: String, CodingKey { case page, chunkIndex, text, snippet, score }
+    func encode(to encoder: Encoder) throws {
+        var result = encoder.container(keyedBy: CodingKeys.self)
+        try result.encode(chunk.pageNumber, forKey: .page)
+        try result.encode(chunk.chunkIndex, forKey: .chunkIndex)
+        try result.encode(chunk.text, forKey: .text)
+        try result.encode(chunk.snippet, forKey: .snippet)
+        try result.encode(score, forKey: .score)
+    }
+}
+
+actor DocumentKnowledgeIndex {
+    private struct Entry {
+        let chunk: DocumentChunk
+        let terms: [String: Int]
+        let length: Int
+        let vector: [Float]?
+        let language: NLLanguage
+    }
+    struct Stamp: Equatable, Sendable {
+        let order: Int
+        let page: Int
+    }
+    private struct Page {
+        let stamp: Stamp
+        let entries: [Entry]
+    }
+    private var pages = [Int: Page]()
+    private var closed = false
+    private var sentences = [NLLanguage: NLEmbedding]()
+    private var words = [NLLanguage: NLEmbedding]()
+    private var examined = Set<NLLanguage>()
+    private let semantic: Bool
+
+    init(semantic: Bool = true) { self.semantic = semantic }
+
+    func close() { closed = true; pages.removeAll(); sentences.removeAll(); words.removeAll() }
+    func needsPage(_ number: Int, stamp: Stamp) -> Bool { !closed && pages[number]?.stamp != stamp }
+    func store(_ text: String, on page: Int, stamp: Stamp) throws {
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        var entries = [Entry]()
+        for chunk in Self.chunks(text, on: page) {
+            try Task.checkCancellation()
+            let tokens = Self.tokens(chunk.text)
+            let language = Self.language(chunk.text)
+            entries.append(Entry(chunk: chunk, terms: Self.frequencies(tokens), length: tokens.count,
+                                 vector: vector(chunk.text, tokens: tokens, language: language), language: language))
+        }
+        pages[page] = Page(stamp: stamp, entries: entries)
+    }
+
+    func search(_ query: String, top: Int = 6, stamps: [Int: Stamp]) throws -> [RetrievalHit] {
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        let terms = Set(Self.tokens(query))
+        guard !terms.isEmpty else { return [] }
+        let entries = stamps.keys.sorted().flatMap { page -> [Entry] in
+            guard let item = pages[page], item.stamp == stamps[page] else { return [] }
+            return item.entries
+        }
+        guard !entries.isEmpty else { return [] }
+        var frequency = [String: Int]()
+        var total = 0
+        for entry in entries {
+            try Task.checkCancellation()
+            total += entry.length
+            for term in terms where entry.terms[term] != nil { frequency[term, default: 0] += 1 }
+        }
+        let average = max(1, Double(total) / Double(entries.count))
+        let tokens = Self.tokens(query)
+        let language = Self.language(query)
+        let queryVector = vector(query, tokens: tokens, language: language)
+        var lexical = [(Int, Double)](), similarity = [(Int, Double)]()
+        for (i, entry) in entries.enumerated() {
+            try Task.checkCancellation()
+            var score = 0.0
+            for term in terms {
+                guard let count = entry.terms[term], let df = frequency[term] else { continue }
+                let idf = log(1 + (Double(entries.count - df) + 0.5) / (Double(df) + 0.5))
+                let tf = Double(count)
+                score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * Double(entry.length) / average))
+            }
+            if score > 0 { lexical.append((i, score)) }
+            if let queryVector, let stored = entry.vector, entry.language == language, stored.count == queryVector.count {
+                let dot = zip(stored, queryVector).reduce(Float(0)) { $0 + $1.0 * $1.1 }
+                if dot > 0.25 { similarity.append((i, Double(dot))) }
+            }
+        }
+        var fused = [Int: Double]()
+        for ranking in [lexical, similarity] {
+            for (offset, item) in ranking.sorted(by: Self.higher).prefix(60).enumerated() {
+                fused[item.0, default: 0] += 1 / Double(61 + offset)
+            }
+        }
+        return fused.sorted(by: Self.higher).prefix(max(1, min(top, 12))).map {
+            RetrievalHit(chunk: entries[$0.key].chunk, score: $0.value)
+        }
+    }
+
+    static func chunks(_ text: String, on page: Int) -> [DocumentChunk] {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let characters = Array(normalized.trimmingCharacters(in: .whitespacesAndNewlines))
+        var start = 0, result = [DocumentChunk]()
+        while start < characters.count {
+            let limit = min(start + 540, characters.count)
+            let end = limit < characters.count && limit > start + 350
+                ? ((start + 350)..<limit).reversed().first(where: { characters[$0] == "\n" || "。！？.!?".contains(characters[$0]) }).map { $0 + 1 } ?? limit
+                : limit
+            let text = String(characters[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { result.append(.init(pageNumber: page, chunkIndex: result.count, text: text)) }
+            if end == characters.count { break }
+            start = end - 60
+        }
+        return result
+    }
+
+    private static func higher(_ a: (Int, Double), _ b: (Int, Double)) -> Bool {
+        a.1 == b.1 ? a.0 < b.0 : a.1 > b.1
+    }
+
+    private static func frequencies(_ tokens: [String]) -> [String: Int] {
+        tokens.reduce(into: [:]) { $0[$1, default: 0] += 1 }
+    }
+
+    private static func language(_ text: String) -> NLLanguage {
+        let detected = NLLanguageRecognizer.dominantLanguage(for: String(text.prefix(1_500)))
+        return detected == .simplifiedChinese || detected == .traditionalChinese ? .simplifiedChinese : .english
+    }
+
+    private static func tokens(_ text: String) -> [String] {
+        let lower = text.lowercased()
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = lower
+        tokenizer.setLanguage(language(text))
+        let tagger = NLTagger(tagSchemes: [.lemma])
+        tagger.string = lower
+        var result = [String]()
+        tokenizer.enumerateTokens(in: lower.startIndex..<lower.endIndex) { range, _ in
+            let word = String(lower[range])
+            guard word.contains(where: { $0.isLetter || $0.isNumber }) else { return true }
+            let latin = word.unicodeScalars.allSatisfy { $0.isASCII }
+            let lemma = latin ? tagger.tag(at: range.lowerBound, unit: .word, scheme: .lemma).0?.rawValue : nil
+            result.append(lemma ?? word)
+            let han = word.filter { $0.unicodeScalars.contains { (0x3400...0x9FFF).contains($0.value) } }
+            if han.count > 1 { result.append(contentsOf: han.map(String.init)) }
+            return true
+        }
+        return result
+    }
+
+    private func vector(_ text: String, tokens: [String], language: NLLanguage) -> [Float]? {
+        guard semantic, !tokens.isEmpty else { return nil }
+        if examined.insert(language).inserted {
+            sentences[language] = NLEmbedding.sentenceEmbedding(for: language)
+            if sentences[language] == nil { words[language] = NLEmbedding.wordEmbedding(for: language) }
+        }
+        var values = sentences[language]?.vector(for: text)
+        if values == nil, let embedding = words[language] {
+            let vectors = Set(tokens).prefix(32).compactMap { embedding.vector(for: $0) }
+            if let first = vectors.first {
+                values = vectors.dropFirst().reduce(first) { zip($0, $1).map(+) }
+            }
+        }
+        guard let values else { return nil }
+        let norm = sqrt(values.reduce(0) { $0 + $1 * $1 })
+        return norm > 0 ? values.map { Float($0 / norm) } : nil
+    }
+}

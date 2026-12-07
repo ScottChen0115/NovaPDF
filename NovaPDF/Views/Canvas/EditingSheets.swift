@@ -9,6 +9,7 @@ struct EditorSheetView: View {
         switch kind {
         case .signature: SignatureSheet(pdf: pdf)
         case .ocr: OCRSheet(pdf: pdf)
+        case .batchOCR: BatchOCRSheet(pdf: pdf)
         case .goToPage: GoToPageSheet(pdf: pdf)
         case .crop: CropSheet(pdf: pdf)
         case .split: SplitSheet(pdf: pdf)

@@ -14,10 +14,24 @@ struct ActionPill: Identifiable {
 struct ToolResult {
     let content: String
     let pill: ActionPill
+    var jpeg: Data?
 }
 @MainActor struct PDFToolExecutor {
     let pdf: PDFController
-    let confirm: ([Int]) async -> Bool
+    let approval: (PendingApproval) async -> Bool
+    let configuration: APIConfiguration?
+
+    init(pdf: PDFController, confirm: @escaping ([Int]) async -> Bool) {
+        self.init(pdf: pdf, configuration: nil) { approval in
+            if case .deletePages(let pages) = approval { return await confirm(pages) }
+            return false
+        }
+    }
+    init(pdf: PDFController, configuration: APIConfiguration? = nil, approval: @escaping (PendingApproval) async -> Bool) {
+        self.pdf = pdf
+        self.configuration = configuration
+        self.approval = approval
+    }
     private func result(_ content: String, _ title: String, _ page: PDFPage?, annotation: PDFAnnotation? = nil, rect: CGRect? = nil) -> ToolResult {
         ToolResult(content: content, pill: .init(title: title, page: page, annotation: annotation, rect: rect))
     }
@@ -34,13 +48,16 @@ struct ToolResult {
     func execute(_ call: ToolCall) async throws -> ToolResult {
         try Task.checkCancellation()
         let name = call.function.name
-        guard let schema = ToolSchema.catalog.first(where: { $0.function.name == name }) else { throw WorkspaceError("未知工具：\(name)。") }
+        guard let schema = (ToolSchema.catalog + ToolSchema.knowledgeTools + [.vision]).first(where: { $0.function.name == name }) else { throw WorkspaceError("未知工具：\(name)。") }
         let args = try schema.decode(call.function.arguments)
         let visible = pdf.view.currentPage ?? pdf.document.page(at: 0)
         if ["read_page_text", "search_in_pdf", "highlight_passage", "run_ocr_on_pages", "replace_pdf_text"].contains(name), !pdf.document.allowsCopying {
             throw WorkspaceError("此文档限制文字提取。")
         }
         switch name {
+        case "semantic_search_pdf", "inspect_page_visual", "mark_redactions", "edit_outline", "crop_pages":
+            return try await executeIntegratedTool(name, args: args)
+
         case "remove_annotations":
             guard let n = args.page_number, let filter = args.filter_type_or_text else { throw WorkspaceError("缺少批注筛选条件。") }
             let changed = try pdf.clearAnnotations(pageNumber:n,filter:filter)
@@ -69,7 +86,7 @@ struct ToolResult {
                 "has_text_layer": pdf.hasTextLayer,
                 "outline": outlineData(pdf.outline)
             ]
-            if !pdf.selectedText.isEmpty {
+            if pdf.document.allowsCopying, !pdf.selectedText.isEmpty {
                 overview["selected_text"] = String(pdf.selectedText.prefix(1200))
             }
             return try result(json(overview), "已查看文档 · \(pdf.count) 页", visible)
@@ -78,34 +95,49 @@ struct ToolResult {
                 throw WorkspaceError("请选择一至五个连续的有效页码。")
             }
             var parts: [String] = []
+            let worker = PageWorker()
+            let revision = pdf.revision
             for n in first...end {
-                let page = try pdf.page(n)
-                var text = page.string?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
-                if name == "run_ocr_on_pages" || text.isEmpty || page.annotations.contains(where:{ $0.novaRole == "mask" }) {
-                    text = try await pdf.recognize(page:page).map(\.text).joined(separator:"\n")
-                    try Task.checkCancellation()
+                try Task.checkCancellation()
+                guard pdf.revision == revision, let source = pdf.session.searchSource(at: n - 1) else {
+                    throw WorkspaceError("读取期间文档已更改。")
                 }
+                var text = name == "run_ocr_on_pages" ? "" : try await worker.knowledgeText(source)
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    text = try await worker.recognize(source).map(\.text).joined(separator: "\n")
+                }
+                try Task.checkCancellation()
                 parts.append("Page \(n)\n\(text.isEmpty ? "[No text layer]" : text)")
             }
+            guard pdf.revision == revision else { throw WorkspaceError("读取期间文档已更改。") }
             return try result(parts.joined(separator: "\n\n"), "已读取第 \(first)–\(end) 页", pdf.page(first))
         case "search_in_pdf":
             guard let query = args.query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw WorkspaceError("请输入搜索文字。") }
+            let worker = PageWorker()
+            let revision = pdf.revision
             var found: [[String: Any]] = []
             var firstPage: PDFPage?
             var firstRect: CGRect?
             for index in 0..<pdf.count {
                 try Task.checkCancellation()
-                let page = try pdf.page(index + 1)
-                let string = (page.string ?? "") as NSString
-                let ranges = PDFController.ranges(of: query, in: string as String)
+                guard pdf.revision == revision else { throw WorkspaceError("查询期间文档已更改。") }
+                guard let source = pdf.session.searchSource(at: index) else { continue }
+                let text = try await worker.knowledgeText(source)
+                let string = text as NSString
+                let ranges = PDFController.ranges(of: query, in: text)
                 if let hit = ranges.first {
                     let start = max(0, hit.location - 48)
                     let end = min(string.length, NSMaxRange(hit) + 64)
                     found.append(["page": index + 1, "matches": ranges.count, "snippet": string.substring(with: NSRange(location: start, length: end - start))])
-                    if firstPage == nil { firstPage = page; firstRect = page.selection(for: hit)?.bounds(for: page) }
+                    if firstPage == nil {
+                        let page = try pdf.page(index + 1)
+                        firstPage = page
+                        firstRect = page.selection(for: hit)?.bounds(for: page)
+                    }
                 }
-                await Task.yield()
+                if found.count == 60 { break }
             }
+            guard pdf.revision == revision else { throw WorkspaceError("查询期间文档已更改。") }
             if found.isEmpty && !pdf.hasTextLayer {
                 return try result(
                     json(["matches": [] as [Any], "has_text_layer": false,
@@ -147,7 +179,7 @@ struct ToolResult {
             if op == "delete" {
                 guard Set(numbers).count < pdf.count else { throw WorkspaceError("请至少保留一页。") }
                 let revision = pdf.revision
-                guard await confirm(numbers) else { try Task.checkCancellation(); return result("User declined deletion.", "已取消删除", visible) }
+                guard await approval(.deletePages(numbers)) else { try Task.checkCancellation(); return result("User declined deletion.", "已取消删除", visible) }
                 try Task.checkCancellation()
                 guard pdf.revision == revision else { throw WorkspaceError("确认期间文档已更改，请重新选择要删除的页面。") }
             }

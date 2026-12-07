@@ -42,6 +42,7 @@ struct ReplyBlock: Identifiable {
             }
             var content = AttributedString(markdown[range])
             content.presentationIntent = nil
+            if case .code = style {} else { DocumentCitation.link(&content) }
             return Self(id: index, style: style, content: content, marker: marker, listDepth: depth, quoted: quoted)
         }
     }
@@ -49,6 +50,11 @@ struct ReplyBlock: Identifiable {
 
 struct MarkdownReply: View, Equatable {
     let source: String
+    var onCite: ((Int, String?) -> Void)?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.source == rhs.source
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -78,6 +84,13 @@ struct MarkdownReply: View, Equatable {
             }
         }
         .textSelection(.enabled)
+        .environment(\.openURL, OpenURLAction { url in
+            if let citation = DocumentCitation(url: url) {
+                onCite?(citation.page, citation.quote)
+                return .handled
+            }
+            return .systemAction
+        })
     }
 }
 
