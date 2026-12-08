@@ -1,5 +1,7 @@
 # NovaPDF 3.0
 
+[English](README.en.md)
+
 NovaPDF 是一款原生 macOS（Swift 6 + AppKit + SwiftUI + PDFKit）深度集成 AI 的 PDF 阅读与编辑器。采用 **Editorial Studio** 视觉设计语言，阅读、专业批注、对象操控、页面灯箱、像素级真脱敏与离线批量 OCR 均可本机运行；接入 DeepSeek、OpenAI、Anthropic 或本地 Ollama 后，支持本地混合语义检索、可点击页码引用回跳与受控视觉识图。
 
 ## 安装与运行
