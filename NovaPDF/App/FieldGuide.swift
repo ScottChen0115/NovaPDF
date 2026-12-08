@@ -7,21 +7,21 @@ import PDFKit
         let data = NSMutableData()
         var box = CGRect(x: 0, y: 0, width: 540, height: 700)
         guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return PDFDocument() }
-        let titles = ["纸上阅读\n与编辑", "从一处批注开始", "与文档助手协作"]
-        let lead = ["一份可以直接编辑的样本文档。选中一行文字，试着加上高亮，再点按它查看或删除批注。",
-                    "批注保存在 PDF 中。你可以随时更改颜色、补充备注，或用撤销恢复刚刚删除的内容。",
-                    "从一个具体的问题开始，让助手查找证据、解释选段，或按你的要求编辑页面。"]
+        let titles = ["纸上阅读\n与编辑", "专业编辑与脱敏", "深度 AI 协作"]
+        let lead = ["一份可直接编辑的交互指南。按 ⌘K 呼出命令面板，体验 4 套护眼纸张主题、分屏与流畅阅读。",
+                    "所有文字框、图形、笔迹与印章均可自由拖拽缩放，支持多范围裁剪、章节拆分与像素级真脱敏。",
+                    "支持 DeepSeek、OpenAI、Anthropic 与本地 Ollama，结合本地语义检索与可跳转页码引用精准问答。"]
         let details = [
-            [("01", "找到目标页", "通过左侧缩略图、目录和批注列表跳转。按 ⌘F 查找文字，回车查看下一个匹配。"),
-             ("02", "试试原文编辑", "切换到编辑，选择编辑原文，点按一行修改文字。普通保存保留编辑对象，固化导出生成像素副本。")],
-            [("01", "标记选段", "按 H 选择高亮工具，再拖选文字。点按任一行即可选中整组高亮。"),
-             ("02", "清理批注", "点按批注工具条上的删除，或按退格键。批注橡皮擦可连续擦除多个标记。"),
-             ("03", "整理页面", "在「页面」模式插入空白页、合并文件或提取选页。按 ⌘Z 撤销修改。")],
-            [("01", "连接助手", "在设置中选择接口和模型，再将密钥保存到钥匙串。"),
-             ("02", "阅读扫描件", "「编辑」模式的文字识别工具支持离线识别简体中文、繁体中文和英文。"),
-             ("03", "核对修改", "点击对话中的操作记录返回对应页面。助手运行时可以随时停止。")]]
-        let ink = NSColor(srgbRed: 0.12, green: 0.13, blue: 0.18, alpha: 1)
-        let blue = NSColor(srgbRed: 0.30, green: 0.31, blue: 0.64, alpha: 1)
+            [("01", "护眼主题与导航", "点击缩放百分比切换纯净原稿、羊皮护眼、暗夜静谧或智能深色；按 ⌘F 全文检索，⌃⌘D 开启分屏。"),
+             ("02", "原文编辑与对象操控", "切换到「编辑」可直接修改原文、插入加密签名/矢量公章；指针模式下支持 8 控点缩放与 5pt 智能对齐吸附。")],
+            [("01", "丰富批注与平滑笔迹", "按 H 高亮、P 样条平滑画笔或荧光笔；选中任意文字即可唤出选词卡，一键解释、翻译或钉为便签。"),
+             ("02", "页面灯箱与批量裁剪", "在「页面」模式打开全画布灯箱网格，支持拖拽重排、奇偶/范围裁剪，以及按章节或页码拆分 PDF。"),
+             ("03", "像素级真脱敏导出", "使用「标记真脱敏」或查找栏一键标记敏感词后导出真脱敏副本：脱敏页永久销毁原文，干净页保留清晰矢量。")],
+            [("01", "多供应商与视觉识图", "按 ⌘, 配置 DeepSeek、OpenAI、Anthropic 或本机 Ollama；开启图像输入后可经审批查看图表与公式。"),
+             ("02", "本地混合检索与引用回跳", "助手在本地执行 BM25 + 语义混合检索；点击回复中的 [p.1] 引用徽章即可直达对应段落并高亮脉冲定位。"),
+             ("03", "全书批量离线 OCR", "通过「编辑 → 批量 OCR」离线识别扫描页并一次嵌入可搜索文字层，支持中途取消与 ⌘Z 完整撤销。")]]
+        let ink = NSColor(srgbRed: 0.11, green: 0.12, blue: 0.16, alpha: 1)
+        let blue = DesignTokens.rgb(0x2854D6)
         for index in titles.indices {
             context.beginPDFPage(nil)
             NSGraphicsContext.saveGraphicsState()
@@ -31,13 +31,13 @@ import PDFKit
                     options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font, .foregroundColor: color])
             }
             func rule(_ y: CGFloat) {
-                context.setFillColor(ink.withAlphaComponent(0.15).cgColor)
+                context.setFillColor(ink.withAlphaComponent(0.14).cgColor)
                 context.fill(CGRect(x: 42, y: 700-y, width: 456, height: 0.7))
             }
             let mono = NSFont.monospacedSystemFont(ofSize: 9, weight: .medium)
             let serif = NSFont(name: "Songti SC", size: index == 0 ? 52 : 40) ?? .systemFont(ofSize: 46)
             text("NovaPDF   /   使用指南", 42, 34, 320, 18, mono, blue)
-            text("第二版", 449, 34, 60, 18, mono, blue)
+            text("3.0 正式版", 442, 34, 68, 18, mono, blue)
             rule(60)
             text(titles[index], 40, 82, 460, 130, serif, ink)
             let introY: CGFloat = index == 0 ? 221 : 152
@@ -46,14 +46,14 @@ import PDFKit
                 let panel = CGRect(x: 42, y: 295, width: 456, height: 132)
                 context.saveGState()
                 context.clip(to: panel)
-                context.setFillColor(NSColor(srgbRed: 0.91, green: 0.91, blue: 0.97, alpha: 1).cgColor)
+                context.setFillColor(NSColor(srgbRed: 0.93, green: 0.95, blue: 0.99, alpha: 1).cgColor)
                 context.fill(panel)
                 for n in 0..<18 {
                     let t = CGFloat(n)
                     context.beginPath()
                     context.move(to: CGPoint(x: 14+t*4, y: 285+t*3))
                     context.addCurve(to: CGPoint(x: 520+t*3, y: 390-t*3), control1: CGPoint(x: 220, y: 490+t*3), control2: CGPoint(x: 300, y: 225+t*7))
-                    context.setStrokeColor(blue.withAlphaComponent(0.65).cgColor)
+                    context.setStrokeColor(blue.withAlphaComponent(0.55).cgColor)
                     context.setLineWidth(0.9)
                     context.strokePath()
                 }

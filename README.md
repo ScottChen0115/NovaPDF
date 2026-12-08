@@ -1,10 +1,13 @@
-# NovaPDF
+# NovaPDF 3.0
 
-NovaPDF 是一款原生 macOS PDF 阅读与编辑器。阅读、批注、页面整理和扫描件文字识别均可离线使用。配置模型接口后，还可以直接在原文旁解释、翻译或总结选段。
+NovaPDF 是一款原生 macOS（Swift 6 + AppKit + SwiftUI + PDFKit）深度集成 AI 的 PDF 阅读与编辑器。采用 **Editorial Studio** 视觉设计语言，阅读、专业批注、对象操控、页面灯箱、像素级真脱敏与离线批量 OCR 均可本机运行；接入 DeepSeek、OpenAI、Anthropic 或本地 Ollama 后，支持本地混合语义检索、可点击页码引用回跳与受控视觉识图。
 
-## 开始使用
+## 安装与运行
 
-需要 macOS 14 或更高版本，以及支持 Swift 6 的 Xcode。打开 `NovaPDF.xcodeproj`，选择 `NovaPDF` 和本机 Mac，按 ⌘R。首次启动会打开一份可编辑的示例 PDF。
+需要 **macOS 14.0 或更高版本**（支持 Apple Silicon 与 Intel Universal 架构）：
+
+- **直接安装**：从 [GitHub Releases](https://github.com/ScottChen0115/NovaPDF/releases) 下载 `NovaPDF-v3.0.0-macOS-Universal.dmg`，将 `NovaPDF.app` 拖入「应用程序」。若首次打开提示未公证，可在终端执行 `xattr -cr /Applications/NovaPDF.app` 后启动。
+- **源码编译**：使用支持 Swift 6 的 Xcode 打开 `NovaPDF.xcodeproj`，选择 `NovaPDF` 与本机 Mac 按 `⌘R`，首次启动会自动打开《NovaPDF 3.0 使用指南》。
 
 ```sh
 xcodebuild -scheme NovaPDF -destination 'platform=macOS' build
