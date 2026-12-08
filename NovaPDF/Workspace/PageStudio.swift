@@ -83,6 +83,7 @@ private struct PageStudioTile: View {
     let selected: Bool
     let width: CGFloat
     @State private var frame = ThumbnailFrame()
+    @State private var hovered = false
 
     private struct Key: Hashable { let page: ObjectIdentifier; let revision: Int }
 
@@ -99,17 +100,24 @@ private struct PageStudioTile: View {
             }
             .frame(width: width - 12, height: height - 12)
             .background(.white)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color.black.opacity(0.08), lineWidth: 0.5))
+            .shadow(color: .black.opacity(hovered || selected ? 0.20 : 0.12), radius: hovered || selected ? 10 : 5, y: 3)
             .padding(5)
-            .overlay(RoundedRectangle(cornerRadius: 9)
-                .stroke(selected ? DesignTokens.accentPrimary : .clear, lineWidth: 2))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(selected ? DesignTokens.accentPrimary : (hovered ? DesignTokens.borderStrong : .clear),
+                        lineWidth: selected ? 2 : 1))
 
             Text("第 \(number) 页")
-                .font(DesignTokens.metric)
-                .foregroundStyle(selected ? DesignTokens.accentPrimary : .secondary)
+                .font(.system(size: 11, weight: selected ? .semibold : .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(selected ? .white : .secondary)
+                .padding(.horizontal, selected ? 9 : 6).padding(.vertical, 2)
+                .background(selected ? DesignTokens.accentPrimary : .clear, in: Capsule())
         }
         .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .animation(.easeOut(duration: 0.14), value: hovered)
         .task(id: Key(page: ObjectIdentifier(page), revision: revision)) {
             let id = pdf.session.record(for: page).id
             if let result = await pdf.session.previews.image(for: page, session: pdf.session), !Task.isCancelled {

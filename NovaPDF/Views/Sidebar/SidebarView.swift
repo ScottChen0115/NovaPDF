@@ -5,58 +5,82 @@ struct SidebarView: View {
     @Bindable var pdf: PDFController
     @State private var prefetch = ThumbnailPrefetch()
     @State private var dragScope = UUID().uuidString
+    @State private var openHovered = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Picker("侧边栏", selection: $pdf.sidebar) {
                 ForEach(SidebarTab.allCases, id: \.self) { tab in Image(systemName: tab.symbol).tag(tab).help(tab.rawValue).accessibilityLabel(tab.rawValue) }
-            }.pickerStyle(.segmented).labelsHidden().padding(16)
-            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
-            HStack {
-                Text(pdf.sidebar.rawValue).font(.headline)
+            }.pickerStyle(.segmented).labelsHidden().padding(.horizontal, 12).padding(.vertical, 11)
+            Rectangle().fill(DesignTokens.dividerHairline).frame(height: 1)
+            HStack(spacing: 6) {
+                Text(pdf.sidebar.rawValue).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.primary.opacity(0.88))
                 Spacer()
                 if pdf.sidebar == .pages {
                     Button { pdf.sheet = .goToPage } label: {
-                        Text("\(pdf.pageNumber) / \(pdf.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("\(pdf.pageNumber) / \(pdf.count)")
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced)).monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7).padding(.vertical, 2.5)
+                            .background(DesignTokens.surfaceSubtle, in: Capsule())
+                            .overlay(Capsule().stroke(DesignTokens.borderSubtle, lineWidth: 0.5))
                     }.buttonStyle(.plain).help("前往页面（⌥⌘G）")
                 } else if pdf.sidebar == .outline, pdf.document.allowsDocumentAssembly {
                     IconButton("plus", "将当前页添加为书签") {
                         pdf.attempt { try pdf.addBookmark(title: "第 \(pdf.pageNumber) 页") }
                     }
                 }
-            }.padding(.horizontal, 16).padding(.vertical, 12)
+            }.padding(.horizontal, 14).padding(.vertical, 9)
             switch pdf.sidebar {
             case .pages: thumbnails
             case .outline:
-                if pdf.outline.isEmpty { empty("没有目录", symbol: "list.bullet.indent") }
+                if pdf.outline.isEmpty { empty("暂无目录书签", symbol: "list.bullet.indent") }
                 else {
                     List(pdf.outline, children: \.children) { entry in
-                        Button(entry.title) { if let page = entry.page { pdf.jump(page) } }.buttonStyle(.plain)
+                        Button {
+                            if let page = entry.page { pdf.jump(page) }
+                        } label: {
+                            Text(entry.title).font(.system(size: 12.5)).lineLimit(2)
+                        }.buttonStyle(.plain)
                     }.listStyle(.sidebar)
                 }
             case .annotations: annotations
             }
             Spacer(minLength: 0)
-            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+            Rectangle().fill(DesignTokens.dividerHairline).frame(height: 1)
             Button { NSDocumentController.shared.openDocument(nil) } label: {
-                Label("打开文件…", systemImage: "folder").font(.system(size: 12, weight: .medium))
-            }.buttonStyle(.plain).padding(16).help("打开文件（⌘O）")
+                HStack(spacing: 7) {
+                    Image(systemName: "folder").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.secondary)
+                    Text("打开文件…").font(.system(size: 12, weight: .medium)).foregroundStyle(.primary.opacity(0.85))
+                    Spacer()
+                    StudioKeycap(text: "⌘O")
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(openHovered ? DesignTokens.surfaceHover : .clear)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { openHovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: openHovered)
+            .help("打开文件（⌘O）")
         }.background(.ultraThinMaterial)
     }
     private var thumbnails: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 16) {
+                LazyVStack(spacing: 14) {
                     ForEach(0..<pdf.count, id: \.self) { index in
                         if let page = pdf.document.page(at: index) {
                             let n = index + 1
                             let selected = pdf.mode == .pages && !pdf.chosen.isEmpty ? pdf.chosen.contains(n) : pdf.pageNumber == n
                             let cell = Button { select(page, n) } label: {
-                                VStack(spacing: 8) {
-                                    Thumbnail(pdf: pdf, page: page, revision: pdf.session.record(for: page).revision)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6)).padding(3)
-                                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Color.indigo : .clear, lineWidth: 1.5))
-                                    Text("\(n)").font(.system(size: 11, weight: selected ? .semibold : .regular, design: .monospaced))
-                                        .foregroundStyle(selected ? Color.indigo : Color.secondary)
+                                VStack(spacing: 7) {
+                                    Thumbnail(pdf: pdf, page: page, revision: pdf.session.record(for: page).revision, selected: selected)
+                                    Text("\(n)")
+                                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(selected ? .white : .secondary)
+                                        .padding(.horizontal, selected ? 8 : 5).padding(.vertical, 1.5)
+                                        .background(selected ? DesignTokens.accentPrimary : .clear, in: Capsule())
                                 }.frame(maxWidth: .infinity).contentShape(Rectangle())
                             }.buttonStyle(.plain).accessibilityLabel("第 \(n) 页").id(n)
                                 .onAppear { prefetch.update(n, visible: true, session: pdf.session) }
@@ -72,7 +96,7 @@ struct SidebarView: View {
                             } else { cell }
                         }
                     }
-                }.padding(.vertical, 8)
+                }.padding(.vertical, 10)
             }.onChange(of: pdf.pageNumber) { _, page in
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(page, anchor: .center) }
             }
@@ -95,19 +119,21 @@ struct SidebarView: View {
         let registry = pdf.session.annotations
         let sections = registry.sections
         return Group {
-            if sections.isEmpty { empty("暂无批注",symbol:"text.bubble") }
+            if sections.isEmpty { empty("暂无批注", symbol: "text.bubble") }
             else {
                 ScrollView {
-                    LazyVStack(alignment:.leading,spacing:8) {
+                    LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(sections) { section in
                             let n = pdf.number(of: section.page) ?? 1
-                            Text("第 \(n) 页").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text("第 \(n) 页")
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4).padding(.top, 4)
                             ForEach(section.rows, id: \.self) { annotation in
                                 AnnotationRow(item: AnnotationEntry(page: section.page, n: n, annotation: annotation), pdf: pdf)
                             }
-                            Divider()
                         }
-                    }.padding(.horizontal,12)
+                    }.padding(.horizontal, 10).padding(.bottom, 12)
                 }
             }
         }
@@ -117,7 +143,14 @@ struct SidebarView: View {
         }
     }
     private func empty(_ title: String, symbol: String) -> some View {
-        Label(title, systemImage: symbol).font(.callout).foregroundStyle(.secondary).padding(16)
+        VStack(spacing: 10) {
+            ZStack {
+                Circle().fill(DesignTokens.surfaceSubtle).frame(width: 40, height: 40)
+                Image(systemName: symbol).font(.system(size: 16, weight: .medium)).foregroundStyle(.secondary)
+            }
+            Text(title).font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity).padding(.top, 48).padding(.horizontal, 16)
     }
 }
 private struct AnnotationEntry: Identifiable {
@@ -130,42 +163,76 @@ private struct AnnotationRow: View {
     let item: AnnotationEntry
     let pdf: PDFController
     @State private var hover = false
+    private var barColor: Color {
+        if item.annotation.isRedaction { return DesignTokens.deletion }
+        return Color(nsColor: item.annotation.color)
+    }
     var body: some View {
-        HStack(spacing:4) {
+        HStack(spacing: 8) {
+            Capsule().fill(barColor.opacity(0.85)).frame(width: 3).padding(.vertical, 2)
             Button {
-                pdf.jump(item.page,rect:item.annotation.bounds); pdf.select(item.annotation)
+                pdf.jump(item.page, rect: item.annotation.bounds); pdf.select(item.annotation)
             } label: {
-                VStack(alignment:.leading,spacing:3) {
-                    Text(item.annotation.caption).font(.callout.weight(.medium))
-                    Text(item.annotation.contents ?? item.page.selection(for:item.annotation.bounds)?.string ?? "").font(.caption)
-                        .foregroundStyle(.secondary).lineLimit(2)
-                }.frame(maxWidth:.infinity,alignment:.leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.annotation.caption).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary)
+                    let snippet = item.annotation.contents ?? item.page.selection(for: item.annotation.bounds)?.string ?? ""
+                    if !snippet.isEmpty {
+                        Text(snippet).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(.plain)
-            Button { pdf.attempt { try pdf.delete(item.annotation) } } label: { Image(systemName:"trash") }
-                .buttonStyle(.plain).opacity(hover ? 1 : 0).help("删除批注").accessibilityLabel("删除批注")
-        }.contentShape(Rectangle()).onHover { hover=$0 }.padding(.vertical,3)
+            Button { pdf.attempt { try pdf.delete(item.annotation) } } label: {
+                Image(systemName: "trash").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain).opacity(hover ? 1 : 0).help("删除批注").accessibilityLabel("删除批注")
+        }
+        .padding(.horizontal, 8).padding(.vertical, 7)
+        .background(hover ? DesignTokens.surfaceHover : DesignTokens.surfaceSubtle,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(DesignTokens.borderSubtle, lineWidth: 0.5))
+        .contentShape(Rectangle()).onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover)
     }
 }
 private struct Thumbnail: View {
     let pdf: PDFController
     let page: PDFPage
     let revision: Int
+    let selected: Bool
     @State private var frame = ThumbnailFrame()
+    @State private var hovered = false
     private struct Key: Hashable { let page: ObjectIdentifier; let revision: Int }
     var body: some View {
         let record = pdf.session.record(for: page)
         Group {
-            if let image = pdf.session.previews.cachedImage(for: record) ?? frame.image(for: record.id) { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) }
-            else { Rectangle().fill(.white) }
+            if let image = pdf.session.previews.cachedImage(for: record) ?? frame.image(for: record.id) {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+            } else {
+                Rectangle().fill(.white)
+            }
         }
-        .frame(width: 112, height: 138)
-        .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+        .frame(width: 114, height: 140)
+        .background(.white)
+        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .stroke(Color.black.opacity(0.08), lineWidth: 0.5)
+        )
+        .shadow(color: .black.opacity(hovered || selected ? 0.18 : 0.11), radius: hovered || selected ? 7 : 4, y: 2)
+        .padding(3)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(selected ? DesignTokens.accentPrimary : (hovered ? DesignTokens.borderStrong : .clear),
+                        lineWidth: selected ? 2 : 1)
+        )
+        .onHover { hovered = $0 }
+        .animation(.easeOut(duration: 0.14), value: hovered)
         .task(id: Key(page: ObjectIdentifier(page), revision: revision)) {
             let id = pdf.session.record(for: page).id
             let result = await pdf.session.previews.image(for: page, session: pdf.session)
             guard !Task.isCancelled else { return }
             if let result { frame = ThumbnailFrame(id: id, pixels: result) }
-
         }
     }
 }

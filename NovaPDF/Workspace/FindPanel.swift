@@ -14,16 +14,28 @@ struct FindPanel: View {
     @FocusState private var focused: Bool
     @State private var expanded = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                TextField("查找文档", text: $pdf.query).textFieldStyle(.plain).focused($focused).onSubmit { pdf.nextMatch(1) }
-                Text(pdf.matches.isEmpty ? "0 / 0" : "\(pdf.matchIndex + 1) / \(pdf.matches.count)").font(DesignTokens.metric)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                    TextField("查找文档…", text: $pdf.query)
+                        .font(.system(size: 13))
+                        .textFieldStyle(.plain).focused($focused)
+                        .onSubmit { pdf.nextMatch(1) }
+                    Text(pdf.matches.isEmpty ? "0 / 0" : "\(pdf.matchIndex + 1) / \(pdf.matches.count)")
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced)).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(DesignTokens.surfaceSubtle, in: Capsule())
+                }
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(.background.opacity(0.75), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(DesignTokens.borderSubtle, lineWidth: 0.75))
                 IconButton("chevron.up", "上一个 ⇧⌘G") { pdf.nextMatch(-1) }
                 IconButton("chevron.down", "下一个 ⌘G") { pdf.nextMatch(1) }
                 IconButton("xmark", "关闭") { pdf.closeFind() }
             }
-            HStack {
+            HStack(spacing: 6) {
                 Toggle("Aa", isOn: $pdf.searchOptions.caseSensitive).help("区分大小写")
                 Toggle("整词", isOn: $pdf.searchOptions.wholeWord)
                 Toggle(".*", isOn: $pdf.searchOptions.regex).help("正则表达式")
@@ -37,25 +49,39 @@ struct FindPanel: View {
             }.toggleStyle(.button).controlSize(.small)
             if let error = pdf.searchMessage { Text(error).font(.caption).foregroundStyle(.secondary) }
             if expanded {
+                Rectangle().fill(DesignTokens.dividerHairline).frame(height: 1)
                 ScrollView {
-                    LazyVStack(alignment: .leading) {
+                    LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(pdf.matches.indices, id: \.self) { i in
                             if let page = pdf.matches[i].pages.first {
                                 Button { pdf.revealMatch(i) } label: {
-                                    HStack { Text("P.\(pdf.number(of: page) ?? 1)").font(DesignTokens.metric)
-                                        Text(pdf.context(of: pdf.matches[i], on: page)).lineLimit(2) }
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Text("P.\(pdf.number(of: page) ?? 1)")
+                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(DesignTokens.accentPrimary)
+                                            .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                            .background(DesignTokens.accentSoft, in: Capsule())
+                                        Text(pdf.context(of: pdf.matches[i], on: page))
+                                            .font(.system(size: 12)).foregroundStyle(.primary.opacity(0.88)).lineLimit(2)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 6).padding(.vertical, 5)
+                                    .background(i == pdf.matchIndex ? DesignTokens.accentSoft : .clear,
+                                                in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }.buttonStyle(.plain)
                             }
                         }
                     }
-                }.frame(maxHeight: 180)
+                }.frame(maxHeight: 190)
             }
-        }.padding(12).frame(maxWidth: 360).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .shadow(radius: 5).onAppear { focused = true; pdf.focusSearch = { focused = true } }
-            .onDisappear {
-                pdf.focusSearch = nil
-                if !pdf.showSearch { pdf.focusCanvas() }
-            }
-            .onExitCommand { pdf.closeFind() }
+        }
+        .padding(12).frame(maxWidth: 376)
+        .modifier(StudioFloatingSurface(cornerRadius: 14))
+        .onAppear { focused = true; pdf.focusSearch = { focused = true } }
+        .onDisappear {
+            pdf.focusSearch = nil
+            if !pdf.showSearch { pdf.focusCanvas() }
+        }
+        .onExitCommand { pdf.closeFind() }
     }
 }

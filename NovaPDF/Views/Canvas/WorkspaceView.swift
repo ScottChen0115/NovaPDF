@@ -164,9 +164,9 @@ struct WorkspaceView: View {
         .overlay {
             if active, let region = pdf.presentation.selectedRegion {
                 GeometryReader { g in
-                    let width = min(pdf.presentation.answer == nil ? 320.0 : 340, max(1,g.size.width-12))
+                    let width = min(pdf.presentation.answer == nil ? 336.0 : 356, max(1,g.size.width-12))
                     SelectionCard(region: region, pdf: pdf, agent: agent).frame(width: width)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)).shadow(radius: 4)
+                        .modifier(StudioFloatingSurface(cornerRadius: pdf.presentation.answer == nil ? 18 : 14))
                         .modifier(SelectionPlacement(anchor: region.anchor, available: g.size))
                 }
 
@@ -175,7 +175,7 @@ struct WorkspaceView: View {
         .overlay { if active && pdf.secondary != nil { Rectangle().strokeBorder(DesignTokens.focusRing.opacity(0.48)).allowsHitTesting(false) } }
         .overlay {
             if !agent.liveAction.isEmpty {
-                Rectangle().strokeBorder(Color.indigo.opacity(breathing ? 0.85 : 0.35), lineWidth: 1.5)
+                Rectangle().strokeBorder(DesignTokens.accentPrimary.opacity(breathing ? 0.78 : 0.28), lineWidth: 1.5)
                     .allowsHitTesting(false)
                     .onAppear { withAnimation(reduceMotion ? nil : .easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { breathing = true } }
                     .onDisappear { breathing = false }
@@ -200,18 +200,26 @@ struct IconButton: View {
     let symbol: String
     let title: String
     let action: () -> Void
+    @State private var hovered = false
     init(_ symbol: String, _ title: String, action: @escaping () -> Void) { self.symbol = symbol; self.title = title; self.action = action }
     var body: some View {
-        Button(action: action) { Image(systemName: symbol).font(.system(size: 14, weight: .medium)).frame(width: 24, height: 24) }
-            .buttonStyle(.plain).help(title).accessibilityLabel(title)
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(.primary.opacity(hovered ? 0.95 : 0.72))
+                .frame(width: 26, height: 26)
+                .background(hovered ? DesignTokens.surfaceHover : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovered)
+        .help(title).accessibilityLabel(title)
     }
 }
 private struct FloatingBar: ViewModifier {
     func body(content: Content) -> some View {
-        content.padding(.horizontal, 12).padding(.vertical, 6)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+        content.padding(.horizontal, 12).padding(.vertical, 7)
+            .modifier(StudioFloatingSurface(cornerRadius: 13))
     }
 }
 private struct UnlockOverlay: View {
@@ -219,23 +227,26 @@ private struct UnlockOverlay: View {
     @State private var password = ""
     @State private var wrong = false
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "lock.doc").font(.system(size: 32, weight: .light)).foregroundStyle(.indigo)
-            Text("此 PDF 受密码保护").font(.title3.weight(.semibold))
-            Text("输入密码以查看和编辑「\(pdf.name)」。").font(.callout).foregroundStyle(.secondary)
+        VStack(spacing: 16) {
+            ZStack {
+                Circle().fill(DesignTokens.accentSoft).frame(width: 56, height: 56)
+                Image(systemName: "lock.doc.fill").font(.system(size: 24, weight: .medium)).foregroundStyle(DesignTokens.accentPrimary)
+            }
+            VStack(spacing: 5) {
+                Text("此 PDF 受密码保护").font(.title3.weight(.semibold))
+                Text("输入密码以查看和编辑「\(pdf.name)」。").font(.callout).foregroundStyle(.secondary)
+            }
             SecureField("输入文档密码", text: $password)
-                .textFieldStyle(.roundedBorder).frame(width: 240)
+                .textFieldStyle(.roundedBorder).frame(width: 250)
                 .onSubmit { submit() }
             if wrong {
-                Text("密码不正确，请重试。").font(.caption).foregroundStyle(.red)
+                Text("密码不正确，请重试。").font(.caption).foregroundStyle(DesignTokens.deletion)
             }
             Button("解锁文档") { submit() }
-                .buttonStyle(.borderedProminent).disabled(password.isEmpty)
+                .buttonStyle(.borderedProminent).controlSize(.large).disabled(password.isEmpty)
         }
-        .padding(28)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.10)))
-        .shadow(color: .black.opacity(0.14), radius: 16, y: 6)
+        .padding(30)
+        .modifier(StudioFloatingSurface(cornerRadius: 18))
     }
     private func submit() {
         guard !password.isEmpty else { return }

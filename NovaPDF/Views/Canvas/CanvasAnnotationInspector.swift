@@ -14,7 +14,7 @@ extension ReadingView {
             edge.stroke()
         }
         func outline(_ rect: CGRect, _ dashed: Bool = false) {
-            NSColor.systemIndigo.withAlphaComponent(0.82).setStroke()
+            DesignTokens.accentNSColor.withAlphaComponent(0.82).setStroke()
             let path = NSBezierPath(rect: rect)
             path.lineWidth = 1
             if dashed { path.setLineDash([4, 3], count: 2, phase: 0) }
@@ -79,7 +79,7 @@ extension ReadingView {
                 border.stroke()
             }
             if g.tool == .circle {
-                NSColor.systemIndigo.withAlphaComponent(0.82).setStroke()
+                DesignTokens.accentNSColor.withAlphaComponent(0.82).setStroke()
                 let oval = NSBezierPath(ovalIn: convert(span(g.start, end), from: g.page))
                 oval.lineWidth = 1.2
                 oval.setLineDash([4, 3], count: 2, phase: 0)

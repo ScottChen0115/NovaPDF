@@ -99,8 +99,6 @@ struct LiveInspector: View {
                 Button("取消") { pdf.closeLiveInspector() }
                 Button("应用") { draft.apply() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
-        }.padding(16).frame(width: 280).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(DesignTokens.dividerHairline, lineWidth: 1))
-            .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
+        }.padding(16).frame(width: 286).modifier(StudioFloatingSurface(cornerRadius: 14))
     }
 }

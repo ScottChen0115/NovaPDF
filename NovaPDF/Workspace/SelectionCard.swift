@@ -113,21 +113,25 @@ struct SelectionCard: View {
             HStack(spacing: 5) {
                 ForEach(Ink.allCases, id: \.self) { ink in
                     Button { pdf.attempt { _ = try pdf.mark(region.selection, type: .highlight, color: ink); pdf.dismissSelection() } }
-                    label: { Circle().fill(Color(nsColor: ink.color)).frame(width: 14, height: 14).overlay(Circle().stroke(.primary.opacity(0.18), lineWidth: 0.5)) }.help(ink.title)
+                    label: {
+                        Circle().fill(Color(nsColor: ink.color)).frame(width: 14, height: 14)
+                            .overlay(Circle().stroke(.primary.opacity(0.18), lineWidth: 0.5))
+                            .frame(width: 20, height: 20)
+                    }.help(ink.title)
                 }
-                Divider().frame(height: 16)
-                IconButton("underline","下划线") { pdf.attempt { _ = try pdf.mark(region.selection, type: .underline, color: pdf.ink); pdf.dismissSelection() } }
-                IconButton("doc.on.doc","复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(region.text, forType: .string) }.disabled(!pdf.document.allowsCopying)
-                Divider().frame(height: 16)
-                ForEach(["解释","翻译","摘要","追问"], id: \.self) { title in
+                Rectangle().fill(DesignTokens.dividerHairline).frame(width: 1, height: 16).padding(.horizontal, 2)
+                IconButton("underline", "下划线") { pdf.attempt { _ = try pdf.mark(region.selection, type: .underline, color: pdf.ink); pdf.dismissSelection() } }
+                IconButton("doc.on.doc", "复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(region.text, forType: .string) }.disabled(!pdf.document.allowsCopying)
+                Rectangle().fill(DesignTokens.dividerHairline).frame(width: 1, height: 16).padding(.horizontal, 2)
+                ForEach(["解释", "翻译", "摘要", "追问"], id: \.self) { title in
                     Button {
                         let answer = SelectionAnswer(region); pdf.presentation.answer = answer
                         if title != "追问" { answer.start(title, agent: agent) }
                     } label: {
                         Text(title).font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(DesignTokens.accentPrimary)
-                            .padding(.horizontal, 7).padding(.vertical, 3.5)
-                            .background(DesignTokens.accentPrimary.opacity(0.10), in: Capsule())
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(DesignTokens.accentSoft, in: Capsule())
                     }.disabled(!pdf.document.allowsCopying)
                 }
             }.buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 6)

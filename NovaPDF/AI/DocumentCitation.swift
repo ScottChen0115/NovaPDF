@@ -39,8 +39,8 @@ struct DocumentCitation: Equatable {
                 $0.link == nil && $0.inlinePresentationIntent?.contains(.code) != true
             }) else { continue }
             content[range].link = url
-            content[range].foregroundColor = .indigo
-            content[range].backgroundColor = .indigo.opacity(0.12)
+            content[range].foregroundColor = DesignTokens.accentPrimary
+            content[range].backgroundColor = DesignTokens.accentSoft
         }
     }
 }
@@ -94,8 +94,8 @@ extension ReadingView {
             let hit = region.intersection(crop)
             guard !hit.isNull, !hit.isEmpty else { continue }
             let path = NSBezierPath(roundedRect: convert(hit, from: page), xRadius: 3, yRadius: 3)
-            if !rects.isEmpty { NSColor.systemIndigo.withAlphaComponent(alpha).setFill(); path.fill() }
-            NSColor.systemIndigo.withAlphaComponent(alpha + 0.25).setStroke()
+            if !rects.isEmpty { DesignTokens.accentNSColor.withAlphaComponent(alpha).setFill(); path.fill() }
+            DesignTokens.accentNSColor.withAlphaComponent(alpha + 0.25).setStroke()
             path.lineWidth = 2
             path.stroke()
         }

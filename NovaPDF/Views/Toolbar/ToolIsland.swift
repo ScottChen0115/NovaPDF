@@ -5,21 +5,23 @@ struct SurfaceButton: ButtonStyle {
     let active: Bool
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 13, weight: active ? .semibold : .regular))
-            .padding(.horizontal, 8).frame(height: 28)
-            .foregroundStyle(active ? DesignTokens.accentPrimary : .primary)
+        configuration.label.font(.system(size: 12, weight: active ? .semibold : .medium))
+            .padding(.horizontal, 9).frame(height: 26)
+            .foregroundStyle(active ? DesignTokens.accentPrimary : .secondary)
             .background(
-                active ? DesignTokens.accentPrimary.opacity(0.12) : Color.primary.opacity(configuration.isPressed ? 0.10 : 0),
-                in: RoundedRectangle(cornerRadius: 7)
+                active ? DesignTokens.accentSoft : Color.primary.opacity(configuration.isPressed ? 0.08 : 0),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7).stroke(active ? DesignTokens.accentPrimary.opacity(0.3) : .clear, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(active ? DesignTokens.accentBorder : .clear, lineWidth: 0.75)
             )
             .opacity(enabled ? 1 : 0.4).contentShape(Rectangle())
     }
 }
 struct IslandButton: View {
     let symbol: String, title: String, active: Bool, action: () -> Void
+    @State private var hovered = false
     init(_ symbol: String, _ title: String, active: Bool = false, action: @escaping () -> Void) {
         self.symbol = symbol
         self.title = title
@@ -28,15 +30,33 @@ struct IslandButton: View {
     }
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 15, weight: .medium)).frame(width: 32, height: 32)
-                .background(active ? DesignTokens.accentPrimary.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 8))
-        }.buttonStyle(.plain).help(title).accessibilityLabel(title)
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? DesignTokens.accentPrimary : .primary.opacity(hovered ? 0.95 : 0.78))
+                .frame(width: 31, height: 31)
+                .background(
+                    active ? DesignTokens.accentMedium : (hovered ? DesignTokens.surfaceHover : .clear),
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(active ? DesignTokens.accentBorder : .clear, lineWidth: 0.75)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovered)
+        .animation(.easeOut(duration: 0.14), value: active)
+        .help(title).accessibilityLabel(title)
     }
 }
 struct ToolIsland: View {
     @Bindable var pdf: PDFController
     @State private var showFormat = false
-    private var rule: some View { Divider().frame(height: 20).padding(.horizontal, 3) }
+    @Environment(\.colorScheme) private var scheme
+    private var rule: some View {
+        Rectangle().fill(DesignTokens.dividerHairline).frame(width: 1, height: 18).padding(.horizontal, 4)
+    }
     private func tool(_ value: CanvasTool, _ icon: String, _ title: String) -> some View {
         IslandButton(icon, title + (CommandCatalog.keys.first { $0.value == value }.map { "  " + $0.key.uppercased() } ?? ""), active: pdf.tool == value) {
             pdf.view.finishInline()
@@ -52,7 +72,7 @@ struct ToolIsland: View {
     var body: some View {
         HStack(spacing: 0) {
             ScrollView(.horizontal) {
-                HStack(spacing: 1) {
+                HStack(spacing: 2) {
                     switch pdf.mode {
                     case .read: EmptyView()
                     case .edit:
@@ -84,8 +104,10 @@ struct ToolIsland: View {
                                 }
                             }
                         } label: {
-                            Circle().fill(Color(nsColor: pdf.ink.color)).frame(width: 14, height: 14)
-                                .overlay(Circle().stroke(.primary.opacity(0.25))).frame(width: 32, height: 32)
+                            ZStack {
+                                Circle().stroke(DesignTokens.borderStrong, lineWidth: 1).frame(width: 18, height: 18)
+                                Circle().fill(Color(nsColor: pdf.ink.color)).frame(width: 13, height: 13)
+                            }.frame(width: 31, height: 31)
                         }.menuStyle(.borderlessButton).fixedSize().help("批注颜色").accessibilityLabel("批注颜色")
                         rule
                         tool(.note, "note.text", "便签批注")
@@ -111,7 +133,9 @@ struct ToolIsland: View {
                             Button("插入空白页") { pdf.insertBlank() }
                             Button("从文件插入…") { pdf.insertPDF() }
                         } label: {
-                            Image(systemName: "doc.badge.plus").font(.system(size: 15, weight: .medium)).frame(width: 32,height: 32)
+                            Image(systemName: "doc.badge.plus").font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.8))
+                                .frame(width: 31, height: 31)
                         }
                         .menuStyle(.borderlessButton).fixedSize().help("插入页面").accessibilityLabel("插入页面")
                         IslandButton("doc.on.doc", "提取页面") { pdf.extract() }
@@ -121,21 +145,34 @@ struct ToolIsland: View {
                         IslandButton("trash", "删除选中页") { pdf.sheet = .deletePages }.disabled(
                             pdf.selectedNumbers.count >= pdf.count)
                     }
-                }.fixedSize().padding(.horizontal, 10)
+                }.fixedSize().padding(.horizontal, 8)
             }.scrollIndicators(.hidden)
             if pdf.mode == .edit && (pdf.inline != nil || pdf.selected?.type == "FreeText") {
                 rule
                 ViewThatFits(in: .horizontal) {
                     FormatStrip(pdf: pdf).fixedSize()
                     IslandButton("textformat", "文字格式") { showFormat.toggle() }
-                        .popover(isPresented: $showFormat) { FormatStrip(pdf: pdf).padding(8) }
+                        .popover(isPresented: $showFormat) { FormatStrip(pdf: pdf).padding(10) }
                 }.padding(.trailing, 8)
             }
-        }.fixedSize(horizontal: false, vertical: true).frame(height: 36)
-            .background { IslandMaterial().clipShape(RoundedRectangle(cornerRadius: 16)).allowsHitTesting(false) }
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(DesignTokens.dividerHairline, lineWidth: 1))
-            .shadow(color: .black.opacity(0.12), radius: 7, y: 2)
-
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(height: 40)
+        .background { IslandMaterial().clipShape(Capsule()).allowsHitTesting(false) }
+        .overlay(
+            Capsule().strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(scheme == .dark ? 0.16 : 0.78),
+                        Color.primary.opacity(scheme == .dark ? 0.14 : 0.09)
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                ),
+                lineWidth: 0.75
+            )
+        )
+        .shadow(color: .black.opacity(scheme == .dark ? 0.36 : 0.11), radius: 14, y: 5)
+        .shadow(color: .black.opacity(scheme == .dark ? 0.22 : 0.05), radius: 2, y: 1)
     }
     private func rotate(_ op: String) { pdf.attempt { try pdf.organize(op, numbers: pdf.selectedNumbers) } }
 }
@@ -154,7 +191,8 @@ private struct FormatStrip: View {
                 }
             }.fixedSize()
             IconButton("minus", "减小字号") { change { $0.size = max(4, $0.size - 1) } }
-            TextField("字号", value: Binding<Double>(get: { Double(pdf.format.size) }, set: { size in change { $0.size = CGFloat(min(256, max(4, size))) } }), format: .number).frame(width: 36).font(DesignTokens.metric)
+            TextField("字号", value: Binding<Double>(get: { Double(pdf.format.size) }, set: { size in change { $0.size = CGFloat(min(256, max(4, size))) } }), format: .number)
+                .textFieldStyle(.roundedBorder).frame(width: 40).font(DesignTokens.metric)
             IconButton("plus", "增大字号") { change { $0.size = min(256, $0.size + 1) } }
             ColorPicker(
                 "文字颜色",

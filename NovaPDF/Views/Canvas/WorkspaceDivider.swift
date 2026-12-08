@@ -71,8 +71,7 @@ final class DividerHandle: NSView {
 
     private func emphasize(_ active: Bool) {
         let from = glow.presentation()?.opacity ?? glow.opacity
-        glow.backgroundColor = (dark ? NSColor(srgbRed: 0.72, green: 0.72, blue: 1, alpha: 1)
-                                     : NSColor(srgbRed: 0.25, green: 0.25, blue: 0.64, alpha: 1)).cgColor
+        glow.backgroundColor = (dark ? DesignTokens.rgb(0x6E97FF) : DesignTokens.rgb(0x2854D6)).cgColor
         let target: Float = active ? 1 : 0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -111,8 +110,7 @@ final class DividerHandle: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let active = drag != nil
         let shade: CGFloat = dark ? (highContrast ? 0.92 : 0.65) : (highContrast ? 0.19 : 0.43)
-        let ink = active ? (dark ? NSColor(srgbRed: 0.72, green: 0.72, blue: 1, alpha: 1)
-                                  : NSColor(srgbRed: 0.25, green: 0.25, blue: 0.64, alpha: 1))
+        let ink = active ? (dark ? DesignTokens.rgb(0x6E97FF) : DesignTokens.rgb(0x2854D6))
                          : NSColor(srgbRed: shade, green: shade, blue: shade, alpha: 1)
         ink.setFill()
         NSRect(x: floor(bounds.midX), y: bounds.minY, width: 1, height: bounds.height).fill()
