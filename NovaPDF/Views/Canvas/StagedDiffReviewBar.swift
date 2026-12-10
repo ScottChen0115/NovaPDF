@@ -23,16 +23,14 @@ struct StagedDiffReviewBar: View {
                     Text(rationale).lineLimit(2).font(.caption).foregroundStyle(.secondary)
                         .help(rationale)
                 }
-                HStack(spacing: 6) {
-                    Button { store.rejectCurrent() } label: {
-                        HStack(spacing: 4) { Text("拒绝"); StudioKeycap(text: "⌘N") }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        reject(store); accept(store); acceptAll(store); discard(store)
+                    }.fixedSize()
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 5) { reject(store); accept(store) }
+                        HStack(spacing: 5) { acceptAll(store); discard(store) }
                     }
-                    Button { pdf.attempt { try store.acceptCurrent(in: pdf) } } label: {
-                        HStack(spacing: 4) { Text("接受"); StudioKeycap(text: "⌘Y") }
-                    }.buttonStyle(.borderedProminent)
-                    Button("全部接受") { pdf.attempt { try store.acceptAll(in: pdf) } }
-                        .help("全部接受（⇧⌘Y），可一次撤销")
-                    Button("全部放弃") { store.rejectAll() }
                 }.controlSize(.small)
             }
             .frame(maxWidth: 348)
@@ -41,4 +39,29 @@ struct StagedDiffReviewBar: View {
             .accessibilityElement(children: .contain)
         }
     }
+    private func keyLabel(_ title: String, _ shortcut: String) -> some View {
+        HStack(spacing: 4) {
+            Text(title).fixedSize()
+            StudioKeycap(text: shortcut).fixedSize()
+        }.fixedSize()
+    }
+
+    private func reject(_ store: StagedDiffStore) -> some View {
+        Button { store.rejectCurrent() } label: { keyLabel("拒绝", "⌘N") }
+    }
+
+    private func accept(_ store: StagedDiffStore) -> some View {
+        Button { pdf.attempt { try store.acceptCurrent(in: pdf) } } label: { keyLabel("接受", "⌘Y") }
+            .buttonStyle(.borderedProminent)
+    }
+
+    private func acceptAll(_ store: StagedDiffStore) -> some View {
+        Button { pdf.attempt { try store.acceptAll(in: pdf) } } label: { keyLabel("全部接受", "⇧⌘Y") }
+            .help("一次采纳；可整体撤销")
+    }
+
+    private func discard(_ store: StagedDiffStore) -> some View {
+        Button("全部放弃") { store.rejectAll() }.fixedSize()
+    }
+
 }

@@ -1,3 +1,4 @@
+import Darwin
 import CryptoKit
 import Foundation
 import SQLite3
@@ -9,10 +10,21 @@ struct DocumentFingerprint: Hashable, Sendable {
     static func file(_ url: URL) throws -> Self {
         let input = try FileHandle(forReadingFrom: url)
         defer { try? input.close() }
+        // A fixed buffer avoids allocating Data for every read. Read rather
+        // than mmap so a truncated file throws instead of faulting the process.
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 1024 * 1024, alignment: 64)
+        defer { buffer.deallocate() }
         var digest = SHA256()
-        while let bytes = try input.read(upToCount: 1024 * 1024), !bytes.isEmpty {
+        while true {
             try Task.checkCancellation()
-            digest.update(data: bytes)
+            let length = Darwin.read(input.fileDescriptor, buffer.baseAddress, buffer.count)
+            if length == 0 { break }
+            if length < 0 {
+                let code = errno
+                if code == EINTR { continue }
+                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+            }
+            digest.update(bufferPointer: UnsafeRawBufferPointer(start: buffer.baseAddress, count: length))
         }
         return Self(hash: hex(digest.finalize()))
     }
