@@ -163,8 +163,9 @@ struct WorkspaceComposer: View {
             }
             .overlay(alignment: .topLeading) {
                 if !matches.isEmpty {
+                    let anchorOffset = max(3, -placement.y)
                     menu
-                        .alignmentGuide(.top) { $0.height + max(3, -placement.y) }
+                        .alignmentGuide(.top) { $0.height + anchorOffset }
                         .offset(x: min(64, max(0, placement.x - 24)), y: max(0, placement.y))
                 }
             }
