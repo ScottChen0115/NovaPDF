@@ -93,6 +93,7 @@ actor WorkspaceStore {
     private var connection: WorkspaceConnection?
     private var blocked = Set<DocumentFingerprint>()
     private var epoch = UUID()
+    private(set) var committedPageTransactions = 0
 
     init(url: URL? = URL.applicationSupportDirectory
         .appendingPathComponent("NovaPDF", isDirectory: true).appendingPathComponent("WorkspaceStore.sqlite")) {
@@ -156,39 +157,58 @@ actor WorkspaceStore {
 
     func storePage(_ chunks: [WorkspaceChunk], document: DocumentFingerprint, page: Int, revision: Int,
                    generation: UUID) throws {
-        guard generation == epoch, !blocked.contains(document) else { return }
-        let hash = try Self.checksum(chunks)
+        try storePages([(page, revision, chunks)], document: document, generation: generation)
+    }
+
+    func storePages(_ batch: [(page: Int, revision: Int, chunks: [WorkspaceChunk])],
+                    document: DocumentFingerprint, generation: UUID) throws {
+        guard !batch.isEmpty, generation == epoch, !blocked.contains(document) else { return }
+        try Task.checkCancellation()
         let db = try open()
         try exec("BEGIN IMMEDIATE", in: db)
         do {
-            try withStatement("DELETE FROM page_cache WHERE doc_hash=? AND page_number=?", db) {
-                try pageKey(document, page, statement: $0); try done($0)
-            }
-            try withStatement("INSERT INTO page_cache VALUES(?,?,?,?)", db) {
-                try pageKey(document, page, statement: $0)
-                try check(sqlite3_bind_int64($0, 3, Int64(revision)), "bind revision")
-                try bind(hash, 4, $0); try done($0)
-            }
-            try withStatement("INSERT INTO page_chunks VALUES(?,?,?,?,?,?,?,?,?,?)", db) { stmt in
-                for chunk in chunks {
-                    try pageKey(document, page, statement: stmt)
-                    try check(sqlite3_bind_int64(stmt, 3, Int64(revision)), "bind revision")
-                    try check(sqlite3_bind_int64(stmt, 4, Int64(chunk.index)), "bind index")
-                    try bind(chunk.kind, 5, stmt)
-                    let bounds = try chunk.bounds.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
-                    try bind(bounds, 6, stmt); try bind(chunk.text, 7, stmt)
-                    let terms = String(decoding: try Self.encoder().encode(chunk.terms), as: UTF8.self)
-                    try bind(terms, 8, stmt)
-                    try bindBlob(chunk.vector.map(Self.encodeVector), 9, stmt)
-                    try bind(chunk.language, 10, stmt); try done(stmt)
-                    try check(sqlite3_reset(stmt), "reset page insert")
-                    try check(sqlite3_clear_bindings(stmt), "clear page insert")
-                }
-            }
+            try writePages(batch, document: document, in: db)
+            try Task.checkCancellation()
             try exec("COMMIT", in: db)
+            committedPageTransactions += 1
         } catch {
             try? exec("ROLLBACK", in: db)
             throw error
+        }
+    }
+
+    private func writePages(_ batch: [(page: Int, revision: Int, chunks: [WorkspaceChunk])],
+                            document: DocumentFingerprint, in db: OpaquePointer) throws {
+        let encoder = Self.encoder()
+        let delete = try prepareStatement("DELETE FROM page_cache WHERE doc_hash=? AND page_number=?", db)
+        defer { sqlite3_finalize(delete) }
+        let pageInsert = try prepareStatement("INSERT INTO page_cache VALUES(?,?,?,?)", db)
+        defer { sqlite3_finalize(pageInsert) }
+        let chunkInsert = try prepareStatement("INSERT INTO page_chunks VALUES(?,?,?,?,?,?,?,?,?,?)", db)
+        defer { sqlite3_finalize(chunkInsert) }
+        for (page, revision, chunks) in batch {
+            try Task.checkCancellation()
+            let hash = DocumentFingerprint.checksum(try encoder.encode(chunks))
+            try pageKey(document, page, statement: delete)
+            try stepAndReset(delete)
+            try pageKey(document, page, statement: pageInsert)
+            try check(sqlite3_bind_int64(pageInsert, 3, Int64(revision)), "bind revision")
+            try bind(hash, 4, pageInsert)
+            try stepAndReset(pageInsert)
+            for chunk in chunks {
+                try Task.checkCancellation()
+                try pageKey(document, page, statement: chunkInsert)
+                try check(sqlite3_bind_int64(chunkInsert, 3, Int64(revision)), "bind revision")
+                try check(sqlite3_bind_int64(chunkInsert, 4, Int64(chunk.index)), "bind index")
+                try bind(chunk.kind, 5, chunkInsert)
+                let bounds = try chunk.bounds.map { String(decoding: try encoder.encode($0), as: UTF8.self) }
+                try bind(bounds, 6, chunkInsert); try bind(chunk.text, 7, chunkInsert)
+                let terms = String(decoding: try encoder.encode(chunk.terms), as: UTF8.self)
+                try bind(terms, 8, chunkInsert)
+                try bindBlob(chunk.vector.map(Self.encodeVector), 9, chunkInsert)
+                try bind(chunk.language, 10, chunkInsert)
+                try stepAndReset(chunkInsert)
+            }
         }
     }
 
@@ -241,6 +261,7 @@ actor WorkspaceStore {
     }
 
     func storeChat(_ chat: WorkspaceChat, document: DocumentFingerprint, generation: UUID) throws {
+        try Task.checkCancellation()
         guard generation == epoch, !blocked.contains(document) else { return }
         let json = String(decoding: try JSONEncoder().encode(chat.turns), as: UTF8.self)
         try withStatement("""
@@ -290,14 +311,19 @@ actor WorkspaceStore {
     }
 
     private func withStatement<T>(_ sql: String, _ db: OpaquePointer, _ body: (OpaquePointer) throws -> T) throws -> T {
+        let stmt = try prepareStatement(sql, db)
+        defer { sqlite3_finalize(stmt) }
+        return try body(stmt)
+    }
+
+    private func prepareStatement(_ sql: String, _ db: OpaquePointer) throws -> OpaquePointer {
         var stmt: OpaquePointer?
         let code = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
         guard code == SQLITE_OK, let stmt else {
             if let stmt { sqlite3_finalize(stmt) }
             throw WorkspaceStoreError(operation: "prepare", code: code)
         }
-        defer { sqlite3_finalize(stmt) }
-        return try body(stmt)
+        return stmt
     }
 
     private func bind(_ value: String?, _ index: Int32, _ stmt: OpaquePointer) throws {
@@ -333,6 +359,12 @@ actor WorkspaceStore {
     private func done(_ stmt: OpaquePointer) throws {
         let code = sqlite3_step(stmt)
         guard code == SQLITE_DONE else { throw WorkspaceStoreError(operation: "write", code: code) }
+    }
+
+    private func stepAndReset(_ stmt: OpaquePointer) throws {
+        try done(stmt)
+        try check(sqlite3_reset(stmt), "reset page statement")
+        try check(sqlite3_clear_bindings(stmt), "clear page statement")
     }
 
     private func check(_ code: Int32, _ operation: String) throws {

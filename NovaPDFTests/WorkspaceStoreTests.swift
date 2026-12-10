@@ -62,6 +62,64 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(empty, [])
     }
 
+    func testBatchRoundTripsAndRollsBackFailedRewrite() async throws {
+        let folder = try directory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let db = folder.appendingPathComponent("batch.sqlite")
+        let store = WorkspaceStore(url: db), fingerprint = DocumentFingerprint(hash: "batch")
+        let generation = await store.generation()
+        let first = chunk("First"), last = chunk("Last")
+        try await store.register(fingerprint, name: "batch.pdf", pageCount: 4, generation: generation)
+        try await store.storePages([(1, 4, [first]), (2, 1, []), (3, 5, [last])],
+                                   document: fingerprint, generation: generation)
+        try await store.storePages([], document: fingerprint, generation: generation)
+        do {
+            // Page 1 has already been replaced when the duplicate index in page 4 fails.
+            try await store.storePages([(1, 8, [last]), (4, 8, [first, last])],
+                                       document: fingerprint, generation: generation)
+            XCTFail("Duplicate chunk index must abort the entire batch")
+        } catch let error as WorkspaceStoreError {
+            XCTAssertEqual(error.operation, "write")
+        }
+        let commits = await store.committedPageTransactions
+        XCTAssertEqual(commits, 1)
+        let reopened = WorkspaceStore(url: db)
+        let old = try await reopened.page(1, document: fingerprint, revision: 4)
+        let empty = try await reopened.page(2, document: fingerprint, revision: 1)
+        let tail = try await reopened.page(3, document: fingerprint, revision: 5)
+        let failedRewrite = try await reopened.page(1, document: fingerprint, revision: 8)
+        let failedInsert = try await reopened.page(4, document: fingerprint, revision: 8)
+        XCTAssertEqual(old, [first])
+        XCTAssertEqual(empty, [])
+        XCTAssertEqual(tail, [last])
+        XCTAssertNil(failedRewrite)
+        XCTAssertNil(failedInsert)
+        try await store.storePages([(4, 8, [last])], document: fingerprint, generation: generation)
+        let retry = try await reopened.page(4, document: fingerprint, revision: 8)
+        XCTAssertEqual(retry, [last])
+    }
+
+    func testCancelledBatchDoesNotCommit() async throws {
+        let store = WorkspaceStore(url: nil), fingerprint = DocumentFingerprint(hash: "cancelled")
+        let generation = await store.generation()
+        let first = chunk()
+        try await store.register(fingerprint, name: "cancelled.pdf", pageCount: 2, generation: generation)
+        let queued = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await store.storePages([(1, 0, [first]), (2, 0, [])], document: fingerprint, generation: generation)
+        }
+        do {
+            try await queued.value
+            XCTFail("A cancelled batch must not persist")
+        } catch is CancellationError {}
+        let firstPage = try await store.page(1, document: fingerprint, revision: 0)
+        let emptyPage = try await store.page(2, document: fingerprint, revision: 0)
+        let commits = await store.committedPageTransactions
+        XCTAssertNil(firstPage)
+        XCTAssertNil(emptyPage)
+        XCTAssertEqual(commits, 0)
+    }
+
     func testChangedPageDoesNotInvalidateOtherPages() async throws {
         let store = WorkspaceStore(url: nil), fingerprint = DocumentFingerprint(hash: "revision")
         let generation = await store.generation()
@@ -143,6 +201,10 @@ final class WorkspaceStoreTests: XCTestCase {
         try await store.register(fingerprint, name: "doc.pdf", pageCount: 1, generation: generation)
         try await store.storePage([chunk(secret)], document: fingerprint, page: 1, revision: 0, generation: generation)
         try await store.storeChat(chat, document: fingerprint, generation: generation)
+        try await store.storePages([(1, 0, [chunk(secret)]), (2, 0, [])],
+                                   document: fingerprint, generation: generation)
+        let commits = await store.committedPageTransactions
+        XCTAssertEqual(commits, 1)
         let messages = try await store.chats(document: fingerprint)
         let matches = try await store.page(1, document: fingerprint, revision: 0)
         XCTAssertTrue(messages.isEmpty)
@@ -171,6 +233,9 @@ final class WorkspaceStoreTests: XCTestCase {
         let next = await store.generation()
         XCTAssertNotEqual(next, generation)
         try await store.register(fingerprint, name: "doc.pdf", pageCount: 1, generation: next)
+        try await store.storePages([(1, 0, [chunk()])], document: fingerprint, generation: generation)
+        let staleBatch = try await store.page(1, document: fingerprint, revision: 0)
+        XCTAssertNil(staleBatch)
         try await store.storeChat(chat, document: fingerprint, generation: next)
         let restored = try await store.chats(document: fingerprint)
         XCTAssertEqual(restored, [chat])

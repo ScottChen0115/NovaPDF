@@ -24,22 +24,26 @@ final class WarmWorkspacePerformanceTests: XCTestCase {
             controller.session.workspaceStore = WorkspaceStore(url: db)
             return controller
         }
-        func probe() async throws -> (hits: [DocumentChunk], parsed: Int, restored: Int, elapsed: Double) {
+        func probe() async throws -> (hits: [DocumentChunk], parsed: Int, restored: Int, commits: Int, elapsed: Double) {
             let start = ProcessInfo.processInfo.systemUptime
             let controller = try open()
             defer { controller.closeSession() }
             let hits = try await controller.retrieve("cobalt marker", pages: pages, top: 3).map(\.chunk)
             return (hits, await controller.session.knowledge.parsedPageCount,
-                    await controller.session.knowledge.restoredPageCount, ProcessInfo.processInfo.systemUptime - start)
+                    await controller.session.knowledge.restoredPageCount, await controller.session.workspaceStore.committedPageTransactions,
+                    ProcessInfo.processInfo.systemUptime - start)
         }
         let cold = try await probe()
         let warm = try await probe()
         XCTAssertTrue(cold.hits.contains { $0.pageNumber == 912 && $0.text.contains("cobalt") })
         XCTAssertEqual(cold.parsed, 1500)
         XCTAssertEqual(cold.restored, 0)
+        XCTAssertEqual(cold.commits, 47)
         XCTAssertEqual(warm.hits, cold.hits)
         XCTAssertEqual(warm.parsed, 0)
         XCTAssertEqual(warm.restored, 1500)
-        print(String(format: "NovaPDF real SQLite 1500-page open+search: cold %.3fs, warm %.3fs; cold parsed %d, warm parsed %d/restored %d", cold.elapsed, warm.elapsed, cold.parsed, warm.parsed, warm.restored))
+        XCTAssertEqual(warm.commits, 0)
+        print(String(format: "NovaPDF real SQLite 1500-page open+search: cold %.3fs, warm %.3fs; cold parsed %d, warm parsed %d/restored %d; page commits %d cold/%d warm",
+                     cold.elapsed, warm.elapsed, cold.parsed, warm.parsed, warm.restored, cold.commits, warm.commits))
     }
 }
