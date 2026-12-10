@@ -49,6 +49,8 @@ struct WorkspaceView: View {
                             paneDivider(left: false, width: right, maximum: remaining - left) { inspectorWidth = $0 }
                         }.zIndex(10)
                         AgentPanel(agent: agent).frame(width: right).clipped()
+                            .contentShape(Rectangle())
+                            .anchorPreference(key: WorkspaceInspectorBounds.self, value: .bounds) { $0 }
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
@@ -256,6 +258,15 @@ struct WorkspaceView: View {
         case nil:
             EmptyView()
         }
+    }
+}
+
+/// The inspector owns this final frame, including its material and clip.
+struct WorkspaceInspectorBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let next = nextValue() { value = next }
     }
 }
 

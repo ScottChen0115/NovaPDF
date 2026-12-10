@@ -3,13 +3,27 @@ import SwiftUI
 import XCTest
 @testable import NovaPDF
 
+@MainActor private final class InspectorBoundsRecorder {
+    var bounds: CGRect?
+}
+
 final class DividerTests: XCTestCase {
     @MainActor func testWorkspaceDragsBothDividersAndRestoresHiddenWidths() throws {
         let pdf = PDFController(document: FieldGuide.make(), name: "示例", undo: UndoManager())
         pdf.inspectorVisible = true
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 600),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        let root = NSHostingView(rootView: WorkspaceView(pdf: pdf, agent: AgentSession(pdf: pdf)))
+        let inspector = InspectorBoundsRecorder()
+        let workspace = WorkspaceView(pdf: pdf, agent: AgentSession(pdf: pdf))
+            .overlayPreferenceValue(WorkspaceInspectorBounds.self) { anchor in
+                GeometryReader { geometry in
+                    let bounds = anchor.map { geometry[$0] }
+                    Color.clear.onChange(of: bounds, initial: true) { _, current in
+                        inspector.bounds = current
+                    }
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        let root = NSHostingView(rootView: workspace)
         window.contentView = root
         window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil) }
@@ -29,9 +43,11 @@ final class DividerTests: XCTestCase {
             let h = try handle(-1)
             let lineBounds = h.convert(h.renderedLineRect, to: root)
             let viewportBounds = pdf.view.convert(pdf.view.bounds, to: root)
-            let panelLeft = root.bounds.maxX - h.paneWidth
-            XCTAssertEqual(panelLeft - viewportBounds.maxX, 1, accuracy: 0.5, file: file, line: line)
-            XCTAssertEqual(lineBounds.midX, panelLeft, accuracy: 1, file: file, line: line)
+            let panel = try XCTUnwrap(inspector.bounds, "Expected the mounted inspector's reported bounds", file: file, line: line)
+            XCTAssertEqual(panel.minX - viewportBounds.maxX, 1, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(lineBounds.midX, panel.minX, accuracy: 1, file: file, line: line)
+            XCTAssertEqual(panel.maxX, root.bounds.maxX, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(panel.width, h.paneWidth, accuracy: 0.5, file: file, line: line)
             let y = lineBounds.midY
             // At both sides of the 8 pt handle, hit testing returns to the owning pane.
             let canvasHit = root.hitTest(NSPoint(x: lineBounds.midX - 6, y: y))
