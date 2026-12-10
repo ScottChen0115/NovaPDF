@@ -121,6 +121,78 @@ final class MultiDocAndSemanticDiffTests: XCTestCase {
         XCTAssertEqual(result.count(.modified), 1)
     }
 
+    func testPartitionedMyersReconstructsLongRevisionWithPageDrift() throws {
+        var left = [SemanticParagraph](), right = [SemanticParagraph]()
+        var expectedOld = [SemanticParagraph](), expectedNew = [SemanticParagraph]()
+        var expectedKinds = [SemanticChangeKind]()
+        for section in 0..<31 {
+            if section.isMultiple(of: 3) {
+                let deletion = paragraph("Amber zircon sunshine — archive \(section)", page: section + 1)
+                let addition = paragraph("Violet quartz nocturne — annex \(section)", page: section + 21)
+                left.append(deletion); right.append(addition)
+                expectedOld.append(deletion); expectedNew.append(addition)
+                expectedKinds += [.removed, .added]
+            }
+            for clause in 0..<10 {
+                let old = paragraph("合同条款 \(section)-\(clause) · Café payable within 15 days.", page: section + 1)
+                let new = paragraph("合同条款 \(section)-\(clause) · Café payable within 30 days.", page: section + 21)
+                left.append(old); right.append(new)
+                expectedOld.append(old); expectedNew.append(new)
+                expectedKinds.append(.modified)
+            }
+            if section < 30 {
+                left.append(paragraph("Café \(section) · 合同的通用法律条款与解释说明", page: section + 1))
+                right.append(paragraph("Cafe\u{0301}   \(section) ·\n合同的通用法律条款与解释说明", page: section + 21))
+                // Repeated boilerplate is still an ordinary exact match *within* each window.
+                left.append(paragraph("Standard continuation of the previous chapter.", page: section + 1))
+                right.append(paragraph("Standard continuation of the previous chapter.", page: section + 21))
+            }
+        }
+        let result = try SemanticDocumentDiff.compare(left, right)
+        XCTAssertEqual(result.unchanged, 60)
+        XCTAssertEqual(result.count(.modified), 310)
+        XCTAssertEqual(result.changes.map(\.kind), expectedKinds)
+        XCTAssertEqual(result.changes.map(\.id), Array(expectedKinds.indices))
+        XCTAssertEqual(result.changes.compactMap(\.left), expectedOld)
+        XCTAssertEqual(result.changes.compactMap(\.right), expectedNew)
+        for change in result.changes where change.kind == .modified {
+            XCTAssertEqual(change.words, [.init(removed: ["15"], added: ["30"])])
+            XCTAssertEqual(change.leftContext, change.left?.anchor)
+            XCTAssertEqual(change.rightContext, change.right?.anchor)
+        }
+    }
+
+    func testPartitionChoosesAnIncreasingSubsequenceOfCrossingAnchors() throws {
+        let first = paragraph("Distinct tropical conservatory")
+        let second = paragraph("Unrelated arctic navigation")
+        let leftClauses = (0..<230).map { paragraph("Contract item \($0) incurs a fee of five dollars.") }
+        let rightClauses = (0..<230).map { paragraph("Contract item \($0) incurs a fee of nine dollars.") }
+        let left = Array(leftClauses.prefix(115)) + [first, second] + Array(leftClauses.suffix(115))
+        let right = Array(rightClauses.prefix(115)) + [second, first] + Array(rightClauses.suffix(115))
+        let result = try SemanticDocumentDiff.compare(left, right)
+        XCTAssertEqual(result.unchanged, 1)
+        XCTAssertEqual(result.count(.modified), 230)
+        XCTAssertEqual(result.changes.filter { $0.kind == .removed }.compactMap(\.left), [first])
+        XCTAssertEqual(result.changes.filter { $0.kind == .added }.compactMap(\.right), [first])
+    }
+
+    func testPartitionDoesNotUseRepeatedOrTooShortCommonParagraphsAsAnchors() {
+        func verify(_ label: (Int) -> String, _ revisedLabel: (Int) -> String) {
+            var left = [SemanticParagraph](), right = [SemanticParagraph]()
+            for row in 0..<230 {
+                left += [paragraph("Amber receipt \(row)"), paragraph(label(row))]
+                right += [paragraph("Violet garden \(row)"), paragraph(revisedLabel(row))]
+            }
+            XCTAssertThrowsError(try SemanticDocumentDiff.compare(left, right)) { error in
+                guard let failure = error as? SemanticDocumentDiff.Failure, case .tooDifferent = failure else {
+                    return XCTFail("Expected the unanchored window to exceed the edit limit: \(error)")
+                }
+            }
+        }
+        verify({ _ in "Identical contract boilerplate" }, { _ in "Identical\ncontract boilerplate" })
+        verify({ "第\($0)章简短标题" }, { "第\($0)章简短标题" })
+    }
+
     func testUnrelatedHeavyInputFailsExplicitlyInsteadOfReportingNoChanges() {
         let left = (0..<350).map { paragraph("Amber receipt \($0)") }
         let right = (0..<350).map { paragraph("Violet garden \($0)") }
