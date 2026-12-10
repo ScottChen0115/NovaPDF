@@ -66,6 +66,38 @@ final class InteractionTests: XCTestCase {
         XCTAssertFalse(page.annotations.contains { $0.contents == "Reviewed clause" })
     }
 
+    @MainActor func testCommandBackspaceRejectsOnCanvasButNotWhileEditingOrComposing() throws {
+        let (owner, win) = try workspace()
+        defer { owner.pdf.closeSession(); owner.close() }
+        let pdf = owner.pdf
+        let anchor = CGRect(x: 100, y: 100, width: 22, height: 22)
+        let hunk = ProposedHunk(pageNumber: 1, anchorRect: anchor, kind: .note(point: anchor.origin, text: "Draft"))
+        pdf.stagedDiff.stage([hunk])
+
+        let editor = NSTextView(frame: CGRect(x: 0, y: 0, width: 80, height: 24))
+        let content = try XCTUnwrap(win.contentView)
+        content.addSubview(editor)
+        defer { editor.removeFromSuperview() }
+        XCTAssertTrue(win.makeFirstResponder(editor))
+        XCTAssertTrue(win.firstResponder === editor)
+        let reject = try key(51, "\u{7f}", in: win, flags: .command)
+        win.sendEvent(reject)
+        XCTAssertEqual(pdf.stagedDiff.activeHunk, hunk)
+
+        editor.setMarkedText("拼", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        _ = win.performKeyEquivalent(with: reject)
+        XCTAssertEqual(pdf.stagedDiff.activeHunk, hunk)
+        editor.unmarkText()
+
+        XCTAssertTrue(win.makeFirstResponder(pdf.view))
+        XCTAssertTrue(win.performKeyEquivalent(with: reject))
+        XCTAssertTrue(pdf.stagedDiff.hunks.isEmpty)
+        XCTAssertTrue(try pdf.page(1).annotations.isEmpty)
+        XCTAssertFalse(pdf.undo.canUndo)
+    }
+
     @MainActor func testNativeToolbarAtMinimumWidthAndFullScreen() async throws {
         let (owner, win) = try workspace()
         defer { owner.close() }
