@@ -144,7 +144,7 @@ enum FinancialCrosscheck {
         }
     }
     private static let numeric = #"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"#
-    private static let currency = #"HK\$|US\$|USD|HKD|CNY|RMB|EUR|GBP|JPY|人民币|港元|美元|欧元|英镑|日元|[$£€¥]"#
+    private static let currency = #"HK\$|US\$|USD|HKD|CNY|RMB|EUR|GBP|JPY|SGD|AUD|CAD|NZD|CHF|INR|KRW|人民币|港元|美元|欧元|英镑|日元|[$£€¥]"#
     private static let scale = #"thousands?|millions?|billions?|bn|mn|[kmb]|百万|亿|万|千"#
     private static let ratio = #"percentage\s+points?|percent(?:age)?|p\.p\.|pp|百分点|[%％]"#
     private static let valuePattern = regex(#"^\s*("# + currency + #")?\s*("# + numeric + #")\s*("# + scale + #")?\s*("# + currency + #")?\s*("# + ratio + #")?\s*$"#)
@@ -163,6 +163,7 @@ enum FinancialCrosscheck {
         case "eur","€","欧元": return "EUR"
         case "gbp","£","英镑": return "GBP"
         case "jpy","日元": return "JPY"
+        case "sgd","aud","cad","nzd","chf","inr","krw": return raw.uppercased()
         case "%","％","percent","percentage": return "%"
         case "pp","p.p.","percentage point","percentage points","百分点": return "pp"
         default: return raw // "$" and "¥" cannot be silently converted into a named currency.
@@ -180,6 +181,15 @@ enum FinancialCrosscheck {
     }
     private static func context(_ header: String) -> Units? {
         guard parts(unknownMeasure, header) == nil else { return nil }
+        // A/B (or A/B/C) are frequently literal group labels, not a billion-unit declaration.
+        if ["k","m","b"].contains(header.lowercased().trimmingCharacters(in: .whitespaces)) { return Units() }
+        // Unknown parenthetical qualifications/units cannot be ignored when comparing values.
+        for m in parenthetical.matches(in: header, range: NSRange(header.startIndex..<header.endIndex, in: header)) {
+            guard let r = Range(m.range(at: 1), in: header) else { return nil }
+            let note = String(header[r])
+            let remainder = unitPattern.stringByReplacingMatches(in: note, range: NSRange(note.startIndex..<note.endIndex, in: note), withTemplate: "")
+            guard remainder.trimmingCharacters(in: CharacterSet(charactersIn: " ,/")).isEmpty else { return nil }
+        }
         var u = Units()
         for m in unitPattern.matches(in: header, range: NSRange(header.startIndex..<header.endIndex, in: header)) {
             guard let r = Range(m.range(at: 1), in: header) else { continue }
@@ -226,6 +236,9 @@ enum FinancialCrosscheck {
         guard kinds.count <= 1 else { return nil }
         let explicit = kinds.first
         guard explicit == nil || inherited.kind == nil || explicit == inherited.kind else { return nil }
+        // A self-denominated "USD 10" in a column scaled to millions may mean ten dollars
+        // or ten million dollars. Only an explicit cell scale resolves that ambiguity.
+        if explicit != nil, a[3].isEmpty, let inheritedScale = inherited.scale, inheritedScale != 1 { return nil }
         let kind = explicit ?? inherited.kind ?? ""
         let scalar = factor(a[3]) ?? inherited.scale ?? 1
         guard !(["%", "pp"].contains(kind) && scalar != 1),
@@ -356,7 +369,7 @@ enum FinancialCrosscheck {
     }
     private static let leadingPeriod = regex(#"^\s*(?:in\s+((?:FY\s*)?(?:19|20)\d{2})\s*,?\s+|((?:19|20)\d{2})\s*年[，,]?\s*)"#)
     private static let trailingPeriod = regex(#"\s+(?:in|for)\s+((?:FY\s*)?(?:19|20)\d{2})\s*$|\s+from\s+((?:FY\s*)?(?:19|20)\d{2})\s+to\s+((?:FY\s*)?(?:19|20)\d{2})\s*$"#)
-    private static let valueVerb = regex(#"^(?:was|were|is|was reported at|totaled|totalled|stood at|reached|amounted to)\s+(.+)$|^(?:为|為|达到|達到|为数|共计|共計|是)\s*(.+)$|^\s*[:：=]\s*(.+)$"#)
+    private static let valueVerb = regex(#"^(?:was reported at|was|were|is|totaled|totalled|stood at|reached|amounted to)\s+(.+)$|^(?:为|為|达到|達到|为数|共计|共計|是)\s*(.+)$|^\s*[:：=]\s*(.+)$"#)
     private static let growthVerb = regex(#"^(grew|increased|rose|declined|decreased|fell|dropped|changed)\s+(?:by\s+)?(.+)$|^(同比增长|同比增長|同比下降|同比减少|增加|增长|增長|上升|下降|减少|減少)\s*(.+)$"#)
     private static let numericClaimSignal = regex(#"\b(?:was|were|totaled|totalled|increased|decreased|grew|fell|rose|stood\s+at|amounted\s+to)\b|同比|增长|增長|增加|下降|为|為"#)
     private static func check(_ page: Page, neighbors: [Page], report: inout Report) {
@@ -366,11 +379,14 @@ enum FinancialCrosscheck {
                 report.record(.unknown, "长正文数值陈述未自动比较。", [page.number]); continue
             }
             var body = raw, years = [Int]()
+            var explicitlyFiscal = false
             if let match = parts(leadingPeriod, body) {
+                explicitlyFiscal = match[0].lowercased().contains("fy")
                 if let y = parts(yearPattern, match[0]).flatMap({ Int($0[0]) }) { years.append(y) }
                 body.removeFirst(match[0].count)
             }
             if let match = parts(trailingPeriod, body) {
+                explicitlyFiscal = explicitlyFiscal || match[0].lowercased().contains("fy")
                 years += yearPattern.matches(in: match[0], range: NSRange(match[0].startIndex..<match[0].endIndex, in: match[0])).compactMap {
                     Range($0.range, in: match[0]).flatMap { Int(match[0][$0]) }
                 }
@@ -409,7 +425,7 @@ enum FinancialCrosscheck {
                     let decreasing = ["declined","decreased","fell","dropped","同比下降","同比减少","下降","减少","減少"].contains(verb)
                     let claimed = value(v[2].isEmpty ? v[4] : v[2], inherited: Units())
                     if let claimed, ["%", "pp"].contains(claimed.unit), claimed.value >= 0 || verb == "changed",
-                       let pair = pair(row.columns, years: years), let a = pair.0.amount, let b = pair.1.amount,
+                       let pair = pair(row.columns, years: years), (!explicitlyFiscal || pair.0.fiscal && pair.1.fiscal), let a = pair.0.amount, let b = pair.1.amount,
                        a.unit == b.unit, a.unit != "pp", let change = decimalOp(b.value, a.value, NSDecimalSubtract) {
                         let expected: Decimal?
                         if claimed.unit == "pp" { expected = a.unit == "%" ? change : nil }
@@ -423,7 +439,7 @@ enum FinancialCrosscheck {
                     } else { finding = unknown("无法确定两个可比期间、增幅单位或基期") }
                 } else if let v = parts(valueVerb, rest), let claimed = value(String(v.dropFirst().first(where: { !$0.isEmpty }) ?? ""), inherited: Units()) {
                     let columns = years.isEmpty ? row.columns : row.columns.filter { $0.year == years.first }
-                    if years.count <= 1, columns.count == 1, let amount = columns[0].amount, amount.unit == claimed.unit {
+                    if years.count <= 1, columns.count == 1, (!explicitlyFiscal || columns[0].fiscal), let amount = columns[0].amount, amount.unit == claimed.unit {
                         finding = result(metric, amount.value, claimed, pages)
                     } else { finding = unknown("数值的单位或唯一期间未对齐") }
                 } else { finding = unknown("陈述包含未支持的限定或不是直接数值断言") }

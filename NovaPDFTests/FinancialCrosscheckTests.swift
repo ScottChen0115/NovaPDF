@@ -123,4 +123,50 @@ final class FinancialCrosscheckTests: XCTestCase {
             XCTFail("Invalid scope must not fall back to the entire book")
         } catch { XCTAssertFalse(error.localizedDescription.isEmpty) }
     }
+
+    func testGroupBIsNotBillionAndUnknownUnitsDoNotBecomeScalars() async {
+        let report = await review([page(1, [
+            ["Metric", "A", "B", "Total"],
+            ["Sales", "1", "2", "3"]
+        ]), page(5, [
+            ["Metric", "2025 (USD millions)"], ["Earnings", "USD 10"]
+        ], ["Earnings was USD 10 million in 2025."]), page(9, [
+            ["Metric", "2025 (widgets)"], ["Volume", "10"]
+        ], ["Volume was 99 in 2025."]), page(13, [
+            ["Metric", "2025 (SGD)"], ["Revenue", "25"]
+        ], ["Revenue was SGD 25 in FY 2025.", "Revenue was CAD 25 in 2025."])])
+        XCTAssertEqual(report.totals[.matched], 1)
+        XCTAssertEqual(report.totals[.unknown], 4)
+        XCTAssertNil(report.totals[.discrepancy])
+    }
+
+    @MainActor func testActiveLinkedPDFNeverReadsRootWithSamePageNumbers() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let root = dir.appendingPathComponent("Root.pdf"), linked = dir.appendingPathComponent("Linked.pdf")
+        let grid = RawLayoutFixture.textPage([
+            (50,600,11,"Item"), (220,600,11,"North"), (410,600,11,"South"),
+            (50,580,11,"Fees"), (220,580,11,"45"), (410,580,11,"10"),
+            (50,560,11,"Sales"), (220,560,11,"100"), (410,560,11,"20"),
+            (50,540,11,"Total"), (220,540,11,"145"), (410,540,11,"30")
+        ])
+        try RawLayoutFixture.data(streams: [grid.replacingOccurrences(of: "Fees", with: "ROOTONLY")]).write(to: root)
+        try RawLayoutFixture.data(streams: [grid]).write(to: linked)
+        let (document, lease) = try DocumentFileStore.open(root)
+        let pdf = PDFController(document: document, name: root.lastPathComponent, undo: UndoManager(), lease: lease)
+        pdf.sourceURL = { root }
+        pdf.session.workspaceStore = WorkspaceStore(url: nil)
+        defer { pdf.closeSession() }
+        let attachment = try await pdf.project.attach(linked)
+        pdf.project.select(attachment.id)
+        let result = try await FinancialCrosscheck.run(pdf: pdf, pageRange: "1")
+        XCTAssertEqual(result.source, attachment.displayName)
+        XCTAssertEqual(result.tables, 1)
+        XCTAssertTrue(result.markdown.contains("Fees"))
+        XCTAssertTrue(result.markdown.contains("[Linked.pdf · p.1]"))
+        XCTAssertFalse(result.markdown.contains("ROOTONLY"))
+        XCTAssertFalse(result.markdown.contains("[Root.pdf"))
+        XCTAssertFalse(result.markdown.contains(dir.path))
+    }
 }
