@@ -18,12 +18,12 @@ xcodebuild -scheme NovaPDF -destination 'platform=macOS' test
 
 ## Start with a real edit
 
-Select text and press **⌘K** (or **⌘I**) to request a rewrite from your configured provider. The red line and green preview belong to the view, not the PDF. **⌘Y** accepts one proposal, **⌘N** rejects it, and **⇧⌘Y** accepts a batch in one undo transaction. With no selection, ⌘K opens the command palette; ⇧⌘P opens it directly. Double-click with the original-text tool to edit a whole paragraph.
+Select text and press **⌘K** (or **⌘I**) to request a rewrite from your configured provider. The red line and green preview belong to the view, not the PDF. **⌘Y** accepts one proposal, **⌘⌫** rejects it (the earlier ⌘N shortcut also works during review), and **⇧⌘Y** accepts a batch in one undo transaction. With no selection, ⌘K opens the command palette; ⇧⌘P opens it directly. Double-click with the original-text tool to edit a whole paragraph.
 
-- **Read together:** ⇧⌘O attaches read-only PDFs; tabs and a second pane preserve the original document's edit and save target. Use @ to select documents, page ranges, sections, tables or annotations. Document-qualified citations open the named source.
+- **Read together:** ⇧⌘O attaches read-only PDFs; tabs and a second pane preserve the original document's edit and save target. Each tab keeps its own conversation in memory. Switch back to pick up where you left off, or use @ to select documents, page ranges, sections, tables or annotations. Document-qualified citations open the named source.
 - **Compare revisions:** ⌥⌘D opens a two-reader view with paragraph and word differences, source locations, filters, and explicit Markdown export.
 - **Extract evidence:** hover over a detected table for Markdown, CSV or interpretation. The assistant offers academic, contract, financial cross-check and privacy review workflows. Layout, extraction, comparison and candidate detection work locally. A configured provider is necessary for model-generated prose.
-- **Protect the original:** accepting privacy marks does not destroy source text. Use the separate verified redacted-copy export before sharing. Settings can clear the local SQLite index and stored conversation history.
+- **Protect the original:** applying a privacy mark clears earlier model context across the workspace. The local scan report, which describes findings without their raw values, stays visible for review and export. Marks do not destroy source text: use the separate verified redacted-copy export before sharing. Settings can clear the local SQLite index and stored conversation history.
 
 See the [4.0 architecture and measurement report](docs/architecture/phase5-novapdf-4.0-status.md) for benchmark scope, limits and security boundaries.
 
