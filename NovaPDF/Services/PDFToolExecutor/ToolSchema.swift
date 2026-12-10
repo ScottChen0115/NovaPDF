@@ -1,7 +1,18 @@
 import Foundation
 
 struct ToolSchema: Encodable, Sendable {
-    struct ItemType: Encodable { let type: String }
+    struct ItemType: Encodable {
+        let type: String
+        var properties: [String: ItemProperty]?
+        var required: [String]?
+        var additionalProperties: Bool?
+    }
+    struct ItemProperty: Encodable {
+        let type: String
+        let description: String
+        var values: [String]?
+        enum CodingKeys: String, CodingKey { case type, description, values = "enum" }
+    }
     struct Property: Encodable {
         let type: String
         let description: String
@@ -26,16 +37,16 @@ struct ToolSchema: Encodable, Sendable {
             required: properties.keys.filter { !optional.contains($0) }.sorted()))
     }
     static let catalog: [Self] = [
-        .init("remove_annotations", "Remove matching PDF comments/markups requested by the user.", [
+        .init("remove_annotations", "Propose removing matching PDF comments/markups requested by the user.", [
             "page_number": .init("integer", "One-based page, or 0 for the entire document."),
             "filter_type_or_text": .init("string", "all, a markup type, a color and type such as yellow highlight, or literal comment/passage text.")]),
-        .init("replace_pdf_text", "Replace visible text using editable paper masks and text overlays.", [
+        .init("replace_pdf_text", "Propose replacing visible text. The user must accept the resulting staged canvas changes.", [
             "page_number": .init("integer", "One-based page when searching one page."), "target_text": .init("string","Exact phrase to replace."),
             "new_text": .init("string","Replacement text."), "apply_all_pages": .init("boolean","Search the entire document.")]),
-        .init("apply_watermark", "Set or remove the document watermark on every page.", [
+        .init("apply_watermark", "Propose setting or removing the document watermark on every page.", [
             "text": .init("string","Watermark text."), "opacity": .init("number","Opacity from 0 through 1."),
             "rotation": .init("number","Counterclockwise angle in degrees."), "remove": .init("boolean","True to remove the watermark.")]),
-        .init("set_header_footer", "Set or remove editable page headers and footers.", [
+        .init("set_header_footer", "Propose setting or removing editable page headers and footers.", [
             "header": .init("string","Header template. Supports {page} and {total}."), "footer": .init("string","Footer template."),
             "remove": .init("boolean","True to remove the headers and footers.")]),
         .init("run_ocr_on_pages", "Recognize scanned page text locally with Apple Vision.", [
@@ -47,16 +58,16 @@ struct ToolSchema: Encodable, Sendable {
         .init("search_in_pdf", "Find a literal phrase across the document and return pages and snippets.", [
             "query": .init("string", "Nonempty search text.")]),
         .init("jump_to_page", "Navigate to a page.", ["page_number": .init("integer", "One-based page number.")]),
-        .init("highlight_passage", "Highlight an exact passage on one page and attach an optional comment.", [
+        .init("highlight_passage", "Propose a highlight and optional comment for the user to review.", [
             "page_number": .init("integer", "One-based page number."), "exact_quote": .init("string", "Verbatim text from the page."),
             "color": .init("string", "Highlight color.", values: ["yellow", "mint", "sky", "rose", "lavender"]),
             "comment": .init("string", "Optional annotation comment.")], optional: ["comment"]),
-        .init("add_page_note", "Place a sticky note. Use visual_crop for the visible rotated page; omitting coordinate_space preserves legacy media-box ratios.", [
+        .init("add_page_note", "Propose a sticky note. Use visual_crop for the visible rotated page; omitting coordinate_space preserves legacy media-box ratios.", [
             "page_number": .init("integer", "One-based page number."), "x_ratio": .init("number", "0 at left, 1 at right."),
             "y_ratio": .init("number", "visual_crop: 0 at top, 1 at bottom. Legacy: 0 at bottom."),
             "coordinate_space": .init("string", "Choose visual_crop for new notes.", values: ["visual_crop", "legacy_media"]),
             "note_text": .init("string", "Text to put in the note.")], optional: ["coordinate_space"]),
-        .init("organize_pages", "Rotate, move, or delete the specified pages together. Deletion requires user confirmation.", [
+        .init("organize_pages", "Stage rotation, movement, or deletion of specified pages. Deletion requires additional user confirmation.", [
             "operation": .init("string", "Page operation.", values: ["rotate_cw", "rotate_ccw", "move", "delete"]),
             "page_numbers": .init("array", "Distinct one-based page numbers, kept in document order.", items: .init(type: "integer")),
             "destination_page": .init("integer", "For move only: final one-based index of the first moved page.")], optional: ["destination_page"])
@@ -78,7 +89,17 @@ struct ToolSchema: Encodable, Sendable {
         return try JSONDecoder().decode(ToolArguments.self, from: data)
     }
 }
+struct ProposedDocumentEdit: Decodable {
+    let kind: String
+    let page_number: Int
+    let exact_quote: String
+    let new_text: String?
+    let comment: String?
+    let color: String?
+    let rationale: String?
+}
 struct ToolArguments: Decodable {
+    var edits: [ProposedDocumentEdit]?
     var top_k: Int?
     var page_range: String?
     var visual_crop: [Double]?

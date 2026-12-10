@@ -51,6 +51,25 @@ struct AgentPanel: View {
                 }
                 Spacer()
                 HStack(spacing: 2) {
+                    Menu {
+                        Button("新对话") { agent.reset() }
+                        if !agent.pdf.session.sensitiveEdits {
+                            if !agent.storedChats.isEmpty { Divider() }
+                            ForEach(agent.storedChats) { chat in
+                                Menu(chat.title) {
+                                    Button("打开") { agent.openHistory(chat) }
+                                    Button("删除此对话", role: .destructive) {
+                                        Task { await agent.deleteHistory(chat) }
+                                    }
+                                }
+                            }
+                        }
+                    } label: { Image(systemName: "clock.arrow.circlepath") }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("历史对话")
+                    .accessibilityLabel("历史对话")
+                    .disabled(agent.busy)
                     IconButton("square.and.pencil", "新对话") { agent.reset() }
                         .disabled(agent.rows.isEmpty && !agent.busy && agent.notice == nil)
                     IconButton("square.and.arrow.up", "导出对话为 Markdown") { export() }.disabled(agent.rows.isEmpty)
@@ -146,7 +165,8 @@ struct AgentPanel: View {
                         Spacer()
                         ForEach(["解释", "翻译", "总结"], id: \.self) { action in
                             Button(action) {
-                                agent.send("请\(action)以下选段：\n" + String(agent.pdf.selectedText.prefix(1500)))
+                                guard let text = agent.pdf.safeSelectionText(agent.pdf.view.currentSelection) else { return }
+                                agent.send("请\(action)以下选段：\n" + String(text.prefix(1500)))
                             }
                             .font(.system(size: 11, weight: .medium)).buttonStyle(.plain)
                             .foregroundStyle(DesignTokens.accentPrimary)
@@ -214,6 +234,10 @@ struct AgentPanel: View {
             .padding(14)
         }
         .background(.regularMaterial)
+        .task { await agent.refreshHistory() }
+        .onReceive(NotificationCenter.default.publisher(for: .workspaceCacheCleared)) { _ in
+            Task { await agent.refreshHistory() }
+        }
     }
     private var scenarios: [(title: String, subtitle: String, icon: String, action: () -> Void)] {
         let pdf = agent.pdf

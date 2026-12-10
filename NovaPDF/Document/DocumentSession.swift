@@ -35,6 +35,53 @@ enum DocumentDelta {
     let annotations = AnnotationRegistry()
     let previews = ThumbnailPool()
     let knowledge = DocumentKnowledgeIndex()
+    @ObservationIgnored var workspaceStore = WorkspaceStore.shared
+    @ObservationIgnored private var fingerprintTask: Task<DocumentFingerprint?, Never>?
+    @ObservationIgnored private var baselinePrivacyTask: Task<Bool, Never>?
+    @ObservationIgnored private var previousFingerprintTask: Task<DocumentFingerprint?, Never>?
+    @ObservationIgnored private var carriedPages = [Int: Int]()
+    /// Once any redaction has been created, prior history can contain its old wording.
+    private(set) var sensitiveEdits = false
+
+    private func preparePersistence(for lease: SnapshotLease?) {
+        guard let lease, !document.isEncrypted else {
+            fingerprintTask = nil
+            baselinePrivacyTask = nil
+            return
+        }
+        fingerprintTask = Task.detached(priority: .utility) { try? DocumentFingerprint.file(lease.url) }
+        baselinePrivacyTask = nil
+    }
+
+    func persistentDocument() async -> DocumentFingerprint? {
+        guard !document.isEncrypted, let lease, let fingerprintTask else { return nil }
+        let fingerprint = await fingerprintTask.value
+        return self.lease === lease ? fingerprint : nil
+    }
+
+    func chatDocument() async -> DocumentFingerprint? {
+        guard !sensitiveEdits, !document.isEncrypted, let lease else { return nil }
+        let scan = baselinePrivacyTask ?? Task.detached(priority: .utility) {
+            // A parse failure is not permission to persist a conversation.
+            SourceAnnotationIndex.read(lease)?.hasRedactions == false
+        }
+        baselinePrivacyTask = scan
+        guard await scan.value, !sensitiveEdits, self.lease === lease else { return nil }
+        return await persistentDocument()
+    }
+
+    func persistentPage(at index: Int) -> Bool {
+        guard lease != nil, !document.isEncrypted else { return false }
+        guard let slot = slots[index] else { return originalOrder }
+        return slot.sourceIndex == index && slot.revision == slot.baselineRevision
+    }
+
+    func cachedPredecessor(at index: Int) async -> (DocumentFingerprint, Int)? {
+        guard let lease, let previousFingerprintTask, let oldPage = carriedPages[index],
+              let fingerprint = await previousFingerprintTask.value, self.lease === lease else { return nil }
+        return (fingerprint, oldPage + 1)
+    }
+
     func knowledgeStamp(at index: Int) -> DocumentKnowledgeIndex.Stamp {
         .init(order: orderRevision, page: slots[index]?.revision ?? 0)
     }
@@ -46,6 +93,7 @@ enum DocumentDelta {
     init(document: PDFDocument, lease: SnapshotLease?) {
         self.document = document
         self.lease = lease
+        preparePersistence(for: lease)
     }
 
     func record(for page: PDFPage) -> PageRecord {
@@ -80,6 +128,16 @@ enum DocumentDelta {
     }
 
     func invalidate(_ pages: Set<PDFPage>) {
+        if !sensitiveEdits, pages.contains(where: { $0.annotations.contains(where: \.isRedaction) }) {
+            sensitiveEdits = true
+            // In-memory revision checks already invalidate the live page; purge older
+            // persisted text and display history from before the redaction existed.
+            if let fingerprintTask {
+                Task { [workspaceStore] in
+                    if let prior = await fingerprintTask.value { try? await workspaceStore.quarantine(prior) }
+                }
+            }
+        }
         for page in pages {
             record(for: page).revision += 1
             annotations.update(page)
@@ -87,6 +145,16 @@ enum DocumentDelta {
     }
 
     func rotateSnapshot(_ snapshot: SnapshotLease) {
+        previousFingerprintTask = sensitiveEdits ? nil : fingerprintTask
+        carriedPages.removeAll(keepingCapacity: true)
+        if previousFingerprintTask != nil {
+            for index in 0..<document.pageCount {
+                if let record = slots[index] {
+                    if record.revision == record.baselineRevision, let source = record.sourceIndex { carriedPages[index] = source }
+                } else if originalOrder { carriedPages[index] = index }
+            }
+        }
+        preparePersistence(for: snapshot)
         // Removed pages can still be retained by UndoManager. They have no
         // source in this generation until restored and saved again.
         for record in records.objectEnumerator()?.allObjects as? [PageRecord] ?? [] { record.sourceIndex = nil }

@@ -115,6 +115,7 @@ struct WorkspaceView: View {
                     }.buttonStyle(.plain).modifier(FloatingBar())
                 }
                 Spacer()
+                if !pdf.stagedDiff.hunks.isEmpty { StagedDiffReviewBar(pdf: pdf) }
                 if let progress = pdf.ocrProgress {
                     HStack(spacing: 10) {
                         ProgressView(value: Double(progress.current), total: Double(progress.total)).frame(width: 68)
@@ -162,7 +163,7 @@ struct WorkspaceView: View {
             }
         }
         .overlay {
-            if active, let region = pdf.presentation.selectedRegion {
+            if active, pdf.presentation.inlineEdit == nil, let region = pdf.presentation.selectedRegion {
                 GeometryReader { g in
                     let width = min(pdf.presentation.answer == nil ? 336.0 : 356, max(1,g.size.width-12))
                     SelectionCard(region: region, pdf: pdf, agent: agent).frame(width: width)
@@ -172,6 +173,7 @@ struct WorkspaceView: View {
 
             }
         }
+        .overlay { if active { InlineEditOverlay(pdf: pdf, agent: agent, reader: reader) } }
         .overlay { if active && pdf.secondary != nil { Rectangle().strokeBorder(DesignTokens.focusRing.opacity(0.48)).allowsHitTesting(false) } }
         .overlay {
             if !agent.liveAction.isEmpty {

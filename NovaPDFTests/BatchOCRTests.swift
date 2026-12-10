@@ -64,6 +64,8 @@ final class BatchOCRTests: XCTestCase {
         else { XCTFail("Expected crop approval") }
         allow = true
         try await call("crop_pages", crop)
+        XCTAssertEqual(try pdf.page(1).bounds(for: .cropBox), initial)
+        try pdf.stagedDiff.acceptCurrent(in: pdf)
         XCTAssertEqual(try pdf.page(1).bounds(for: .cropBox).height, initial.height - 8)
         pdf.undo.undo()
         XCTAssertEqual(try pdf.page(1).bounds(for: .cropBox), initial)
@@ -71,17 +73,27 @@ final class BatchOCRTests: XCTestCase {
         allow = false
         try await call("mark_redactions", #"{"query":"Page 2"}"#)
         XCTAssertFalse(try pdf.page(2).annotations.contains { $0.novaRole == "redaction" })
-        XCTAssertEqual(approvals.last, .markRedactions(pattern: "Page 2", matchCount: 2))
+        XCTAssertEqual(approvals.last, .cropPages(pages: Array(1...6), insets: .init(top: 8, bottom: 0, left: 0, right: 0)))
+        XCTAssertEqual(pdf.stagedDiff.hunks.count, 2)
+        pdf.stagedDiff.rejectAll()
         allow = true
         try await call("mark_redactions", #"{"query":"Page [23]","regex":true}"#)
+        XCTAssertFalse(try pdf.page(2).annotations.contains { $0.novaRole == "redaction" })
+        try pdf.stagedDiff.acceptAll(in: pdf)
         XCTAssertTrue(try pdf.page(2).annotations.contains { $0.novaRole == "redaction" })
         XCTAssertTrue(try pdf.page(3).annotations.contains { $0.novaRole == "redaction" })
         pdf.undo.undo()
         XCTAssertFalse(try pdf.page(2).annotations.contains { $0.novaRole == "redaction" })
 
         try await call("edit_outline", #"{"operation":"add","page_number":3,"text":"Test chapter"}"#)
+        XCTAssertTrue(pdf.outline.isEmpty)
+        try pdf.stagedDiff.acceptCurrent(in: pdf)
         try await call("edit_outline", #"{"operation":"rename","path":[0],"text":"Renamed"}"#)
+        XCTAssertEqual(pdf.outline.first?.title, "Test chapter")
+        try pdf.stagedDiff.acceptCurrent(in: pdf)
         try await call("edit_outline", #"{"operation":"delete","path":[0]}"#)
+        XCTAssertEqual(pdf.outline.first?.title, "Renamed")
+        try pdf.stagedDiff.acceptCurrent(in: pdf)
         XCTAssertTrue(pdf.outline.isEmpty)
         pdf.undo.undo()
         XCTAssertEqual(pdf.outline.first?.title, "Renamed")

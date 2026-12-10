@@ -58,28 +58,79 @@ extension PDFToolExecutor {
             let revision = pdf.revision
             let options = SearchOptions(regex: args.regex ?? false)
             let matches = try await pdf.previewRedactionMatches(pattern, options: options)
-            let count = matches.values.reduce(0) { $0 + $1.count }
-            guard count > 0 else { return status("未找到匹配的可选文字。") }
-            guard await approval(.markRedactions(pattern: pattern, matchCount: count)) else { return status("用户取消了脱敏标记。") }
             try ensureRevision(revision)
-            let added = try pdf.applyRedactionMatches(matches)
-            return status("已标记 \(added) 个区域。请在画布底部选择「导出真脱敏副本」。")
-        case "edit_outline":
-            var node = pdf.document.outlineRoot
-            let path = args.path ?? []
-            for index in path {
-                guard let current = node, (0..<current.numberOfChildren).contains(index) else {
-                    throw WorkspaceError("书签路径无效。")
+            let hunks = try pdf.proposedRedactions(matches)
+            let count = hunks.count
+            guard count > 0 else { return status("未找到匹配的可选文字。") }
+            if count > 50 {
+                guard await approval(.markRedactions(pattern: "批量匹配", matchCount: count)) else {
+                    return status("用户取消了脱敏标记。")
                 }
-                node = current.child(at: index)
+                try ensureRevision(revision)
             }
+            return try stagedResult(hunks)
+        case "edit_outline":
+            let path = args.path ?? []
+            let number = args.page_number ?? pdf.pageNumber
+            let op: OutlineDiffOp
             switch args.operation {
-            case "add": try pdf.addBookmark(title: args.text ?? "", page: args.page_number.map { try pdf.page($0) }, parentPath: path)
-            case "rename" where !path.isEmpty: try pdf.renameBookmark(path: path, to: args.text ?? "")
-            case "delete" where !path.isEmpty: try pdf.removeBookmark(path: path)
+            case "add": op = .add(title: args.text ?? "", pageNumber: number, parentPath: path)
+            case "rename" where !path.isEmpty: op = .rename(path: path, title: args.text ?? "")
+            case "delete" where !path.isEmpty: op = .delete(path: path)
             default: throw WorkspaceError("请选择有效的书签操作和路径。")
             }
-            return status("已更新目录，可撤销。")
+            guard pdf.document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制目录编辑。") }
+            // Validate the projected outline, including earlier pending outline suggestions.
+            let pending = pdf.stagedDiff.hunks.flatMap { hunk -> [OutlineDiffOp] in
+                if case .outline(let operations) = hunk.kind { return operations }
+                return []
+            }
+            _ = try OutlineSnapshot.capture(pdf.document.outlineRoot).applying(pending + [op], in: pdf)
+            let page = try pdf.page(number)
+            let description: String
+            switch op {
+            case .add(let title, _, _): description = "添加书签：\(title)"
+            case .rename(_, let title): description = "重命名书签：\(title)"
+            case .delete: description = "删除目录书签"
+            }
+            return try stagedResult([.init(pageNumber: number, anchorRect: page.bounds(for: .cropBox),
+                                           rationale: description, kind: .outline(operations: [op]))])
+        case "propose_document_edits":
+            try requireCopying()
+            guard let edits = args.edits, (1...50).contains(edits.count) else {
+                throw WorkspaceError("请提供 1–50 条有效的修改建议。")
+            }
+            var hunks = [ProposedHunk]()
+            for edit in edits {
+                try Task.checkCancellation()
+                guard (1...2_000).contains(edit.exact_quote.count),
+                      (edit.new_text?.count ?? 0) <= 8_000, (edit.comment?.count ?? 0) <= 4_000,
+                      (edit.rationale?.count ?? 0) <= 1_000 else { throw WorkspaceError("批量建议的文本超出长度限制。") }
+                let number = edit.page_number
+                switch edit.kind {
+                case "replace_text":
+                    guard let text = edit.new_text else { throw WorkspaceError("缺少替换文字。") }
+                    let found = try pdf.proposedReplacements(pageNumber: number, target: edit.exact_quote, replacement: text,
+                                                             all: false, rationale: edit.rationale)
+                    guard found.count == 1 else { throw WorkspaceError("引文不唯一；请提供更具体的原文。") }
+                    hunks += found
+                case "highlight":
+                    guard let color = Ink(rawValue: edit.color ?? "yellow") else { throw WorkspaceError("高亮颜色无效。") }
+                    hunks.append(try pdf.proposedMarkup(pageNumber: number, quote: edit.exact_quote,
+                                                       kind: .highlight, ink: color, comment: edit.comment, rationale: edit.rationale))
+                case "redaction":
+                    try pdf.checkEditing()
+                    let page = try pdf.page(number)
+                    let selection = try pdf.exactSelection(edit.exact_quote, on: page)
+                    let rects = selection.selectionsByLine().map { $0.bounds(for: page) }
+                        .filter { !$0.isEmpty && !pdf.hasProtectedArea($0, on: page) }
+                    guard !rects.isEmpty else { throw WorkspaceError("找不到可标记的文字。") }
+                    hunks.append(.init(pageNumber: number, anchorRect: rects.reduce(.null) { $0.union($1) },
+                                       rationale: "待脱敏区域", kind: .redaction(rects: rects, token: "[已脱敏]")))
+                default: throw WorkspaceError("批量建议类型无效。")
+                }
+            }
+            return try stagedResult(hunks)
         case "crop_pages":
             let pages = try range(args.page_range)
             guard !pages.isEmpty, pdf.document.allowsDocumentAssembly else { throw WorkspaceError("无法裁剪所选页面。") }
@@ -94,9 +145,11 @@ extension PDFToolExecutor {
             let revision = pdf.revision
             if pages.count > 5, !(await approval(.cropPages(pages: pages, insets: insets))) { return status("用户取消了页面裁剪。") }
             try ensureRevision(revision)
-            if let insets { try pdf.applyCrop(insets, numbers: pages) }
-            else { try pdf.resetCrop(numbers: pages) }
-            return status("已更新 \(pages.count) 页的裁剪，可撤销。")
+            guard let first = pages.first else { throw WorkspaceError("请选择页面。") }
+            let page = try pdf.page(first)
+            let box = try insets.map { try pdf.proposedCropBounds($0, page: page, number: first) } ?? page.bounds(for: .mediaBox)
+            let title = (insets == nil ? "重置 " : "裁剪 ") + "\(pages.count) 页的可视范围"
+            return try stagedResult([.init(pageNumber: first, anchorRect: box, rationale: title, kind: .crop(pages: pages, insets: insets))])
         default: throw WorkspaceError("无法识别此工具。")
         }
     }

@@ -154,7 +154,15 @@ final class WorkspaceDocument: NSDocument {
         }
     }
     required init?(coder: NSCoder) { nil }
-    @objc func showCommandPalette(_ sender: Any?) { pdf.presentation.palette.toggle() }
+    private func route(_ shortcut: InlineEditShortcut) -> Bool {
+        (window as? WorkspaceInputWindow)?.performInlineShortcut(shortcut, pdf: pdf) ?? false
+    }
+    @objc func showCommandPalette(_ sender: Any?) { _ = route(.palette) }
+    @objc func showSmartEdit(_ sender: Any?) { _ = route(.smart) }
+    @objc func showInlineAI(_ sender: Any?) { _ = route(.inline) }
+    @objc func acceptSuggestedEdit(_ sender: Any?) { _ = route(.accept) }
+    @objc func rejectSuggestedEdit(_ sender: Any?) { _ = route(.reject) }
+    @objc func acceptAllSuggestedEdits(_ sender: Any?) { _ = route(.acceptAll) }
     @objc func splitPDF(_ sender: Any?) { pdf.toggleSplit() }
     @objc func nextPDFMatch(_ sender: Any?) { pdf.nextMatch(1) }
     @objc func previousPDFMatch(_ sender: Any?) { pdf.nextMatch(-1) }
@@ -174,8 +182,8 @@ final class WorkspaceDocument: NSDocument {
     @objc func printPDF(_ sender: Any?) { pdf.view.finishInline(); pdf.view.print(with: NSPrintInfo.shared, autoRotate: true) }
     @objc func openBatchOCR(_ sender: Any?) { pdf.sheet = .batchOCR }
     @objc func findInPDF(_ sender: Any?) { pdf.openFind() }
-    @objc func goBackInPDF(_ sender: Any?) { pdf.view.goBack(sender) }
-    @objc func goForwardInPDF(_ sender: Any?) { pdf.view.goForward(sender) }
+    @objc func goBackInPDF(_ sender: Any?) { if !route(.previous) { pdf.view.goBack(sender) } }
+    @objc func goForwardInPDF(_ sender: Any?) { if !route(.next) { pdf.view.goForward(sender) } }
     @objc func goToPageInPDF(_ sender: Any?) { pdf.sheet = .goToPage }
     @objc func toggleSidebarPanel(_ sender: Any?) { pdf.togglePanel(assistant: false) }
     @objc func toggleAgent(_ sender: Any?) { pdf.togglePanel(assistant: true) }

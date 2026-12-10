@@ -2,7 +2,7 @@ import AppKit
 import PDFKit
 import UniformTypeIdentifiers
 
-struct Decoration: Codable {
+struct Decoration: Codable, Equatable, Sendable {
     var text = "机密"
     var header = ""
     var footer = "第 {page} 页 / 共 {total} 页"

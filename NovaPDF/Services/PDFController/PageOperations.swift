@@ -40,7 +40,7 @@ extension PDFController {
             if let applyOutline { self?.document.outlineRoot = applyOutline.before.buildOutline() }
         }
     }
-    private func installOrder(_ pages: [PDFPage]) {
+    func installOrder(_ pages: [PDFPage]) {
         let previous = view.currentPage
         let position = pageNumber
         let keep = Set(pages.map(ObjectIdentifier.init))

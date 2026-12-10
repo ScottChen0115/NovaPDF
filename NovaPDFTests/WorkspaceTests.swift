@@ -66,6 +66,8 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(agent.rows.flatMap(\.actions).count, 1)
         XCTAssertEqual(agent.rows.last?.text, "Added")
         let page = try pdf.page(2)
+        XCTAssertTrue(page.annotations.isEmpty)
+        try pdf.stagedDiff.acceptCurrent(in: pdf)
         XCTAssertEqual(page.annotations.first { $0.type == "Text" }?.contents, "Check")
     }
     @MainActor func testStopWhileAwaitingDeletePreservesDocument() async throws {
@@ -116,6 +118,8 @@ final class WorkspaceTests: XCTestCase {
         let old = try pdf.page(2)
         let delete = ToolCall(id: "delete", function: .init(name: "organize_pages", arguments: #"{"operation":"delete","page_numbers":[2]}"#))
         _ = try await executor.execute(delete)
+        XCTAssertEqual(pdf.count, 3)
+        try pdf.stagedDiff.acceptCurrent(in: pdf)
         XCTAssertEqual(pdf.count, 2)
         XCTAssertNil(pdf.number(of: old))
         pdf.undo.undo()

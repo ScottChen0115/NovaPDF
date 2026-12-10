@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension Notification.Name {
+    static let workspaceCacheCleared = Self("NovaPDF.WorkspaceCacheCleared")
+}
+
 enum APISettings {
     static let models = LLMProviderKind.deepSeek.models
     static var provider: LLMProviderKind {
@@ -23,6 +27,10 @@ struct SettingsView: View {
     @State private var loadedKey: String?
     @State private var status = ""
     @State private var testing = false
+    @State private var cacheSize: Int64 = 0
+    @State private var clearCachePrompt = false
+    @State private var clearingCache = false
+    @State private var cacheStatus = ""
     private var modelID: String { model == "自定义" ? custom : model }
     var body: some View {
         Form {
@@ -61,9 +69,37 @@ struct SettingsView: View {
                 }
                 if !status.isEmpty { Text(status).font(.callout).textSelection(.enabled) }
             }
+            Section("本地知识库与缓存") {
+                LabeledContent("SQLite 占用", value: ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))
+                Button("清空本地索引与对话缓存…", role: .destructive) { clearCachePrompt = true }
+                    .disabled(clearingCache)
+                if !cacheStatus.isEmpty { Text(cacheStatus).font(.callout).foregroundStyle(.secondary) }
+            }
         }
-        .formStyle(.grouped).frame(width: 490, height: 440)
+        .formStyle(.grouped).frame(width: 490, height: 525)
         .onAppear { loadKey() }
+        .task {
+            while !Task.isCancelled {
+                cacheSize = await WorkspaceStore.shared.sizeBytes()
+                do { try await Task.sleep(for: .seconds(3)) } catch { break }
+            }
+        }
+        .confirmationDialog("清空本地索引与对话缓存？", isPresented: $clearCachePrompt, titleVisibility: .visible) {
+            Button("清空缓存", role: .destructive) {
+                Task {
+                    clearingCache = true
+                    defer { clearingCache = false }
+                    do {
+                        try await WorkspaceStore.shared.clearAllCache()
+                        cacheSize = await WorkspaceStore.shared.sizeBytes()
+                        cacheStatus = "已清空本地索引与历史对话。"
+                        NotificationCenter.default.post(name: .workspaceCacheCleared, object: nil)
+                    } catch { cacheStatus = error.localizedDescription }
+                }
+            }
+        } message: {
+            Text("已保存的对话会被移除。原始 PDF 文件不会更改。")
+        }
     }
     private func loadKey() {
         testID = UUID()

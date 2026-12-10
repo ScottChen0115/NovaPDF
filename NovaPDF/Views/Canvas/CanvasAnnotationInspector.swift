@@ -6,6 +6,7 @@ extension ReadingView {
         guard let owner else { return }
         themeLayer.draw(in: self, pdf: owner)
         drawCitation()
+        drawStagedSuggestions(owner)
         if self === owner.view { owner.presentation.preview?.draw(in: self) }
         for page in visiblePages {
             NSColor.black.withAlphaComponent(0.22).setStroke()
@@ -185,20 +186,24 @@ extension ReadingView {
             }
             menu.addItem(.separator())
             add("删除此批注", to: menu) { owner.attempt { try owner.delete(item) } }
-        } else if let s = currentSelection, let text = s.string, !text.isEmpty {
+        } else if let s = currentSelection, !(s.string ?? "").isEmpty {
             func mark(_ type: PDFAnnotationSubtype, _ ink: Ink) {
                 owner.attempt { _ = try owner.mark(s, type: type, color: ink) }
             }
             colors("高亮选中文字") { mark(.highlight, $0) }
             add("下划线", to: menu) { mark(.underline, owner.ink) }
             add("删除线", to: menu) { mark(.strikeOut, owner.ink) }
-            if owner.document.allowsCopying {
+            if owner.safeSelectionText(s) != nil {
                 add("复制", to: menu) {
+                    guard let text = owner.safeSelectionText(s) else { return }
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                 }
                 for task in ["解释", "翻译", "润色"] {
-                    add("让文档助手 \(task)此段", to: menu) { owner.askAgent?("请\(task)以下选段：\n" + text) }
+                    add("让文档助手 \(task)此段", to: menu) {
+                        guard let text = owner.safeSelectionText(s) else { return }
+                        owner.askAgent?("请\(task)以下选段：\n" + text)
+                    }
                 }
             }
         } else {

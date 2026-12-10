@@ -103,8 +103,12 @@ extension GeometryTests {
                                   (",\"coordinate_space\":\"visual_crop\"", CGPoint(x: 180, y: 144))] {
             let json = "{\"page_number\":2,\"x_ratio\":0.2,\"y_ratio\":0.3,\"note_text\":\"锚点\"\(space)}"
             let call = ToolCall(id: UUID().uuidString, function: FunctionCall(name: "add_page_note", arguments: json))
-            let result = try await executor.execute(call)
-            let note = try XCTUnwrap(result.pill.annotation)
+            let page = try pdf.page(2)
+            let count = page.annotations.count
+            _ = try await executor.execute(call)
+            XCTAssertEqual(page.annotations.count, count)
+            try pdf.stagedDiff.acceptCurrent(in: pdf)
+            let note = try XCTUnwrap(page.annotations.last(where: { $0.type == "Text" }))
             XCTAssertEqual(note.bounds.minX, expected.x, accuracy: 1e-6)
             XCTAssertEqual(note.bounds.minY, expected.y, accuracy: 1e-6)
         }

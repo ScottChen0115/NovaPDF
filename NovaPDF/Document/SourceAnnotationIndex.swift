@@ -5,6 +5,7 @@ import Foundation
 /// the isolation boundary. Unknown PDF structures fall back to PDFKit discovery.
 struct SourceAnnotationIndex: Sendable {
     var editablePages = IndexSet()
+    var hasRedactions = false
     var folioPages = IndexSet()
     var groups = [String: IndexSet]()
 
@@ -26,10 +27,14 @@ struct SourceAnnotationIndex: Sendable {
                 index.editablePages.insert(offset)
                 var roleString: CGPDFStringRef?
                 var roleName: UnsafePointer<CChar>?
-                if (CGPDFDictionaryGetString(annotation, "NovaRole", &roleString) && roleString.flatMap { CGPDFStringCopyTextString($0) as String? } == "folio") ||
-                    (CGPDFDictionaryGetName(annotation, "NovaRole", &roleName) && roleName.map { String(cString: $0) } == "folio") {
-                    index.folioPages.insert(offset)
-                }
+                let role: String?
+                if CGPDFDictionaryGetString(annotation, "NovaRole", &roleString), let roleString {
+                    role = CGPDFStringCopyTextString(roleString) as String?
+                } else if CGPDFDictionaryGetName(annotation, "NovaRole", &roleName), let roleName {
+                    role = String(cString: roleName)
+                } else { role = nil }
+                if role == "folio" { index.folioPages.insert(offset) }
+                if role == "redaction" { index.hasRedactions = true }
                 guard
                       CGPDFDictionaryGetString(annotation, "T", &author), let author,
                       let name = CGPDFStringCopyTextString(author) as String?, name.hasPrefix("NovaPDF.group.") else { continue }

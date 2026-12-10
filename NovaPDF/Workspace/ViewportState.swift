@@ -18,6 +18,8 @@ enum SplitAxis: String { case horizontal, vertical }
     var preview: DecorationDraft?
     var selectedRegion: SelectionRegion?
     var answer: SelectionAnswer?
+    var inlineEdit: InlineEditSession?
+    var boxedRegion: InlineArea?
 }
 
 extension PDFController {
@@ -58,6 +60,8 @@ extension PDFController {
         guard next !== view, next === primary || next === secondary else { return }
         view.finishInline()
         view.highlightedSelections = nil
+        closeInlineAI(focus: false)
+        presentation.boxedRegion = nil
         dismissSelection()
         selected = nil
         presentation.preview = nil

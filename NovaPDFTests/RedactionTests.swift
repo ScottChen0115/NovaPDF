@@ -30,6 +30,45 @@ final class RedactionTests: XCTestCase {
         return try XCTUnwrap(PDFDocument(data: bytes))
     }
 
+    @MainActor func testPreviouslyCapturedSelectionIsRefusedAfterMasking() throws {
+        let pdf = PDFController(document: try makeSensitiveFixture(), name: "test.pdf", undo: UndoManager())
+        defer { pdf.closeSession() }
+        let page = try pdf.page(1)
+        let selection = try pdf.exactSelection("CONFIDENTIAL_SECRET_9981", on: page)
+        XCTAssertEqual(pdf.safeSelectionText(selection), "CONFIDENTIAL_SECRET_9981")
+        XCTAssertEqual(try pdf.markRedactions(matching: "CONFIDENTIAL_SECRET_9981"), 1)
+        XCTAssertNil(pdf.safeSelectionText(selection))
+        let publicText = try pdf.exactSelection("Public header", on: page)
+        XCTAssertEqual(pdf.safeSelectionText(publicText), "Public header")
+    }
+
+    @MainActor func testCoveredFreeTextCannotReappearInKnowledge() throws {
+        let pdf = PDFController(document: try makeSensitiveFixture(), name: "test.pdf", undo: UndoManager())
+        defer { pdf.closeSession() }
+        let page = try pdf.page(1)
+        let selection = try pdf.exactSelection("CONFIDENTIAL_SECRET_9981", on: page)
+        let note = PDFAnnotation(bounds: selection.bounds(for: page), forType: .freeText, withProperties: nil)
+        note.contents = "PRIVATE_OVERLAID_VALUE"
+        page.addAnnotation(note)
+        XCTAssertTrue(PageWorker.extractSanitizedText(from: page).contains("PRIVATE_OVERLAID_VALUE"))
+        _ = try pdf.markRedactions(matching: "CONFIDENTIAL_SECRET_9981")
+        let text = PageWorker.extractSanitizedText(from: page)
+        XCTAssertFalse(text.contains("PRIVATE_OVERLAID_VALUE"))
+        XCTAssertFalse(text.contains("CONFIDENTIAL_SECRET_9981"))
+        XCTAssertTrue(text.contains("Public header"))
+    }
+
+    @MainActor func testSanitizedPreviewPreservesHiddenAnnotationFlag() throws {
+        let pdf = PDFController(document: try makeSensitiveFixture(), name: "test.pdf", undo: UndoManager())
+        defer { pdf.closeSession() }
+        _ = try pdf.markRedactions(matching: "CONFIDENTIAL_SECRET_9981")
+        let page = try pdf.page(1)
+        let redaction = try XCTUnwrap(page.annotations.first(where: \.isRedaction))
+        redaction.shouldDisplay = false
+        _ = try PageRendering.sanitizedImage(page, scale: 1)
+        XCTAssertFalse(redaction.shouldDisplay)
+    }
+
     @MainActor func testSelectiveRedactionDestroysSecretAndPreservesCleanVectorPages() throws {
         let doc = try makeSensitiveFixture()
         let pdf = PDFController(document: doc, name: "机密合同.pdf", undo: UndoManager())

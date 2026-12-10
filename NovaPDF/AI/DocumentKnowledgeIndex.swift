@@ -39,6 +39,8 @@ actor DocumentKnowledgeIndex {
         let stamp: Stamp
         let entries: [Entry]
     }
+    private(set) var parsedPageCount = 0
+    private(set) var restoredPageCount = 0
     private var pages = [Int: Page]()
     private var closed = false
     private var sentences = [NLLanguage: NLEmbedding]()
@@ -64,6 +66,26 @@ actor DocumentKnowledgeIndex {
                                  vector: vector(chunk.text, tokens: tokens, language: language), language: language))
         }
         pages[page] = Page(stamp: stamp, entries: entries)
+        parsedPageCount += 1
+    }
+
+    func persistentChunks(on page: Int, stamp: Stamp) -> [WorkspaceChunk]? {
+        guard !closed, let stored = pages[page], stored.stamp == stamp else { return nil }
+        return stored.entries.map {
+            WorkspaceChunk(index: $0.chunk.chunkIndex, kind: "paragraph", bounds: nil, text: $0.chunk.text,
+                           terms: $0.terms, vector: $0.vector, language: $0.language.rawValue)
+        }
+    }
+
+    func restore(_ chunks: [WorkspaceChunk], on page: Int, stamp: Stamp) throws {
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        pages[page] = Page(stamp: stamp, entries: chunks.map {
+            Entry(chunk: DocumentChunk(pageNumber: page, chunkIndex: $0.index, text: $0.text),
+                  terms: $0.terms, length: $0.terms.values.reduce(0, +),
+                  vector: semantic ? $0.vector : nil, language: NLLanguage(rawValue: $0.language))
+        })
+        restoredPageCount += 1
     }
 
     func search(_ query: String, top: Int = 6, stamps: [Int: Stamp]) throws -> [RetrievalHit] {

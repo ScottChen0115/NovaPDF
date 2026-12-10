@@ -48,6 +48,9 @@ import SwiftUI
     }
     override func copy(_ sender: Any?) {
         if let owner, owner.selected?.isTransformableObject == true, owner.copySelectedObject() { return }
+        if let selection = currentSelection, let owner {
+            guard owner.safeSelectionText(selection) != nil else { return }
+        }
         super.copy(sender)
     }
     @objc func paste(_ sender: Any?) {

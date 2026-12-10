@@ -3,11 +3,20 @@ import PDFKit
 @MainActor final class WorkspaceInputWindow: NSWindow {
     weak var pdf: PDFController?
     private weak var trackingReader: ReadingView?
+    private weak var areaReader: ReadingView?
+    private var areaStart: CGPoint?
     private var coveredLink: (page: PDFPage, annotation: PDFAnnotation, origin: CGPoint, dragged: Bool)?
 
     private func canvas(at point: CGPoint, pdf: PDFController) -> ReadingView? {
         guard let contentView, let target = contentView.hitTest(contentView.superview?.convert(point, from: nil) ?? point) else { return nil }
         return [pdf.primary, pdf.secondary].compactMap { $0 }.first { target === $0 || target.isDescendant(of: $0) }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let pdf, let key = event.charactersIgnoringModifiers,
+           let shortcut = InlineEditShortcut.resolve(key: key, modifiers: event.modifierFlags),
+           performInlineShortcut(shortcut, pdf: pdf) { return true }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
@@ -17,11 +26,27 @@ import PDFKit
         defer { if isPointerEvent { pdf.primary.routedModifiers = nil; pdf.secondary?.routedModifiers = nil } }
         if event.type == .leftMouseDown {
             coveredLink = nil
+            areaStart = nil
+            areaReader = nil
             trackingReader = canvas(at: event.locationInWindow, pdf: pdf)
             if let reader = trackingReader {
                 pdf.activate(reader)
+                pdf.closeInlineAI(focus: false)
+                pdf.presentation.boxedRegion = nil
                 pdf.dismissSelection()
                 let local = reader.convert(event.locationInWindow, from: nil)
+                let modifiers = event.modifierFlags.intersection([.shift, .option, .command, .control])
+                if modifiers == [.shift, .option], pdf.tool == .pointer, !pdf.isLocked, !reader.handHeld,
+                   reader.field == nil, let page = reader.page(for: local, nearest: false) {
+                    let start = reader.convert(local, to: page)
+                    areaStart = start
+                    areaReader = reader
+                    reader.setCurrentSelection(nil, animate: false)
+                    pdf.select(nil)
+                    pdf.presentation.boxedRegion = InlineArea(page: page, bounds: .init(origin: start, size: .zero))
+                    makeFirstResponder(reader)
+                    return
+                }
                 if pdf.tool == .pointer, !reader.handHeld, !event.modifierFlags.contains(.option),
                    reader.field == nil, !(reader.mini?.frame.contains(local) ?? false),
                    let page = reader.page(for: local, nearest: false) {
@@ -36,6 +61,24 @@ import PDFKit
                     }
                 }
             }
+        }
+        if let start = areaStart, let reader = areaReader, let box = pdf.presentation.boxedRegion,
+           [.leftMouseDragged, .leftMouseUp].contains(event.type) {
+            let local = reader.convert(event.locationInWindow, from: nil)
+            let end = reader.convert(local, to: box.page)
+            let rect = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+                              width: abs(start.x - end.x), height: abs(start.y - end.y))
+                .intersection(box.page.bounds(for: .cropBox))
+            let finished = event.type == .leftMouseUp
+            let valid = !rect.isNull && rect.width > 2 && rect.height > 2
+            pdf.presentation.boxedRegion = (valid || !finished)
+                ? InlineArea(page: box.page, bounds: rect.isNull ? .zero : rect, finished: finished) : nil
+            if finished {
+                areaStart = nil
+                areaReader = nil
+                trackingReader = nil
+            }
+            return
         }
         if var link = coveredLink, let reader = trackingReader, [.leftMouseDragged, .leftMouseUp].contains(event.type) {
             let local = reader.convert(event.locationInWindow, from: nil)
@@ -56,12 +99,19 @@ import PDFKit
             return
         }
         if event.type == .keyDown, event.keyCode == 53, !hasComposition {
+            if pdf.presentation.inlineEdit != nil { pdf.closeInlineAI(); return }
+            if pdf.presentation.boxedRegion != nil {
+                areaStart = nil; areaReader = nil; pdf.presentation.boxedRegion = nil; return
+            }
             if pdf.presentation.palette { pdf.presentation.palette = false; pdf.focusCanvas(); return }
             if pdf.presentation.preview != nil { pdf.closeLiveInspector(); return }
             if pdf.presentation.selectedRegion != nil || pdf.presentation.answer != nil { pdf.dismissSelection(); return }
             if pdf.showSearch { pdf.closeFind(); return }
         }
         if event.type == .keyUp, event.keyCode == 49 { pdf.view.releaseHand() }
+        if event.type == .keyDown, let key = event.charactersIgnoringModifiers,
+           let shortcut = InlineEditShortcut.resolve(key: key, modifiers: event.modifierFlags),
+           performInlineShortcut(shortcut, pdf: pdf) { return }
         if event.type == .keyDown, routeCanvasKey(event, pdf: pdf) { return }
         if [.scrollWheel, .magnify].contains(event.type), canvas(at: event.locationInWindow, pdf: pdf) != nil { pdf.dismissSelection() }
         super.sendEvent(event)
@@ -73,6 +123,33 @@ import PDFKit
         }
     }
     private var hasComposition: Bool { (firstResponder as? NSTextInputClient)?.hasMarkedText() == true }
+    @discardableResult
+    func performInlineShortcut(_ shortcut: InlineEditShortcut, pdf: PDFController) -> Bool {
+        let typing = firstResponder is NSText || pdf.inline != nil || pdf.presentation.inlineEdit != nil
+        let hasTarget: Bool
+        if shortcut == .smart, !typing, !hasComposition { hasTarget = pdf.inlineEditTarget != nil }
+        else { hasTarget = false }
+        let route = shortcut.destination(hasTarget: hasTarget, typing: typing,
+                                         composing: hasComposition, hasStaged: !pdf.stagedDiff.hunks.isEmpty)
+        switch route {
+        case .passthrough:
+            return false
+        case .palette:
+            pdf.showGlobalPalette()
+        case .editor:
+            pdf.openInlineAI(fallbackToPage: shortcut == .inline)
+        case .stagedReview:
+            switch shortcut {
+            case .accept: pdf.attempt { try pdf.stagedDiff.acceptCurrent(in: pdf) }
+            case .reject: pdf.stagedDiff.rejectCurrent()
+            case .acceptAll: pdf.attempt { try pdf.stagedDiff.acceptAll(in: pdf) }
+            case .previous: pdf.stagedDiff.step(-1)
+            case .next: pdf.stagedDiff.step(1)
+            default: return false
+            }
+        }
+        return true
+    }
     func routeCanvasKey(_ event: NSEvent, pdf: PDFController) -> Bool {
         guard !hasComposition, !(firstResponder is NSText), !pdf.presentation.palette, !pdf.isLocked,
               let focused = firstResponder as? NSView, focused === pdf.view || focused.isDescendant(of: pdf.view),

@@ -77,18 +77,25 @@ actor PageWorker {
     static func extractSanitizedText(from page: PDFPage) -> String {
         let base = page.string ?? ""
         let covered = page.annotations.filter { $0.isRedaction || $0.novaRole == "mask" }
-        guard !covered.isEmpty else { return base }
+        let secretRects = covered.filter(\.isRedaction).map { $0.bounds.insetBy(dx: -1.5, dy: -1.5) }
+        if !secretRects.isEmpty && base.isEmpty { return "[已脱敏]" }
         let mutable = NSMutableString(string: base)
         var spans = [(range: NSRange, placeholder: String)]()
         for item in covered {
             let placeholder = item.isRedaction ? "[已脱敏]" : ""
-            guard let sel = page.selection(for: item.bounds.insetBy(dx: -1.5, dy: -1.5)) else { continue }
+            guard let sel = page.selection(for: item.bounds.insetBy(dx: -1.5, dy: -1.5)) else {
+                // If PDFKit cannot map a pending redaction, do not guess which
+                // source glyphs are safe. Scanned content is read via burned-in OCR.
+                if item.isRedaction && !base.isEmpty { return "[已脱敏]" }
+                continue
+            }
             let count = sel.numberOfTextRanges(on: page)
+            if item.isRedaction && count == 0 && !base.isEmpty { return "[已脱敏]" }
             for i in 0..<count {
                 let r = sel.range(at: i, on: page)
                 if r.location != NSNotFound, r.length > 0, NSMaxRange(r) <= mutable.length {
                     spans.append((r, placeholder))
-                }
+                } else if item.isRedaction { return "[已脱敏]" }
             }
         }
         // Merge overlapping covered ranges, prioritizing redaction placeholder over mask blanking.
@@ -111,7 +118,11 @@ actor PageWorker {
         }
         var result = mutable as String
         let replacements = page.annotations
-            .filter { $0.type == "FreeText" && !$0.isRedaction && $0.novaRole != "mask" && $0.novaRole != "watermark" && $0.novaRole != "folio" }
+            .filter { annotation in
+                annotation.type == "FreeText" && !annotation.isRedaction && annotation.novaRole != "mask"
+                    && annotation.novaRole != "watermark" && annotation.novaRole != "folio"
+            }
+            .filter { item in !secretRects.contains { $0.intersects(item.bounds) } }
             .compactMap { $0.contents?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         if !replacements.isEmpty {

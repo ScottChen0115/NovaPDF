@@ -13,6 +13,7 @@ final class PDFController: NSObject {
     var activeSecondary = false
     var view: ReadingView { activeSecondary ? (secondary ?? primary) : primary }
     let presentation = WorkspacePresentation()
+    let stagedDiff = StagedDiffStore()
     let undo: UndoManager
     var mode = WorkspaceMode.read {
         didSet {
@@ -69,6 +70,7 @@ final class PDFController: NSObject {
         undo.groupsByEvent = false
         outline = document.outlineRoot.map { OutlineEntry(node: $0).children ?? [] } ?? []
         super.init()
+        stagedDiff.pdf = self
         view.owner = self
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical
@@ -101,7 +103,7 @@ final class PDFController: NSObject {
     func syncView() {
         if let page = view.currentPage, let number = number(of: page), number != pageNumber { pageNumber = number }
         if scale != view.scaleFactor { scale = view.scaleFactor }
-        let text = view.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = safeSelectionText(view.currentSelection)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if selectedText != text { selectedText = text; hasSelection = !text.isEmpty }
     }
     var hasTextLayer: Bool {
@@ -133,6 +135,7 @@ final class PDFController: NSObject {
     private(set) var sessionClosed = false
     func closeSession() {
         sessionClosed = true
+        stagedDiff.rejectAll()
         Task { [knowledge = session.knowledge] in await knowledge.close() }
         cancelBatchOCR()
         primary.citationTask?.cancel(); secondary?.citationTask?.cancel()

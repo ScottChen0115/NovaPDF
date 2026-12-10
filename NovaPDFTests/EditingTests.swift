@@ -214,6 +214,8 @@ final class EditingTests: XCTestCase {
                 id: "remove",
                 function: .init(
                     name: "remove_annotations", arguments: #"{"page_number":1,"filter_type_or_text":"黄色高亮"}"#)))
+        XCTAssertEqual(page.annotations.count, 2)
+        try pdf.stagedDiff.acceptCurrent(in: pdf)
         XCTAssertEqual(page.annotations.count, 1)
         _ = try await executor.execute(
             .init(
@@ -221,6 +223,10 @@ final class EditingTests: XCTestCase {
                 function: .init(
                     name: "replace_pdf_text",
                     arguments: #"{"page_number":1,"target_text":"ORIGINAL","new_text":"更新","apply_all_pages":true}"#)))
+        for n in 1...2 {
+            XCTAssertFalse(try pdf.page(n).annotations.contains { $0.type == "FreeText" && $0.contents == "更新" })
+        }
+        try pdf.stagedDiff.acceptAll(in: pdf)
         for n in 1...2 {
             XCTAssertTrue(try pdf.page(n).annotations.contains { $0.type == "FreeText" && $0.contents == "更新" })
         }

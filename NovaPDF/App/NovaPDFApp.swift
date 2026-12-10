@@ -78,11 +78,16 @@ enum NovaPDFApp {
         for (title, selector, key) in [("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
             action(edit, title, selector, key)
         }
+        action(edit, "原位 AI 编辑…", "showInlineAI:", "i")
+        action(edit, "接受当前 AI 建议", "acceptSuggestedEdit:", "y")
+        action(edit, "拒绝当前 AI 建议（⌘N）", "rejectSuggestedEdit:")
+        action(edit, "接受全部 AI 建议", "acceptAllSuggestedEdits:", "y", modifiers: [.command, .shift])
         action(edit, "批量 OCR…", "openBatchOCR:")
         action(edit, "查找…", "findInPDF:", "f")
         let view = menu("显示")
         action(view, "切换侧边栏", "toggleSidebarPanel:", "s", modifiers: [.command, .control])
-        action(view, "命令面板…", "showCommandPalette:", "k")
+        action(view, "命令面板…", "showCommandPalette:", "p", modifiers: [.command, .shift])
+        action(view, "智能命令或原位编辑…", "showSmartEdit:", "k")
         action(view, "单文档分屏", "splitPDF:", "d", modifiers: [.control,.command])
         action(view, "切换全屏", "toggleFullScreen:", "f", modifiers: [.control,.command])
         for (title, key) in [("放大","+"),("缩小","-"),("实际大小","0"),("适应页面","9")] {

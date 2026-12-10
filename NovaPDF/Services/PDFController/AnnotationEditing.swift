@@ -79,7 +79,7 @@ extension PDFController {
             }
         }
     }
-    func clearAnnotations(pageNumber: Int, filter: String) throws -> Int {
+    func annotationsMatching(pageNumber: Int, filter: String) throws -> [PDFAnnotation] {
         let pages = pageNumber == 0 ? (0..<count).compactMap(document.page(at:)) : [try page(pageNumber)]
         let candidates = pages.flatMap(\.annotations).filter { $0.isEditableObject && $0.novaRole == nil }
         let needle = filter.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -113,7 +113,11 @@ extension PDFController {
         }
         let scope = Set(pages)
         let items = Set(matched.flatMap(group)).filter { $0.page.map(scope.contains) == true }
-        try exchange(removing: Array(items), adding: [], title: "清除批注")
+        return Array(items)
+    }
+    func clearAnnotations(pageNumber: Int, filter: String) throws -> Int {
+        let items = try annotationsMatching(pageNumber: pageNumber, filter: filter)
+        try exchange(removing: items, adding: [], title: "清除批注")
         return items.count
     }
     func setFormat(_ value: TextFormat) {

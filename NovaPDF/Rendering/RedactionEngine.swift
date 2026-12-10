@@ -144,8 +144,9 @@ enum SanitizedPageWriter {
 
         // Draw original page content & non-redaction annotations
         let hiddenRedactions = page.annotations.filter(\.isRedaction)
+        let previousFlags = hiddenRedactions.map(\.shouldDisplay)
         for item in hiddenRedactions { item.shouldDisplay = false }
-        defer { for item in hiddenRedactions { item.shouldDisplay = true } }
+        defer { for (item, flag) in zip(hiddenRedactions, previousFlags) { item.shouldDisplay = flag } }
 
         ctx.saveGState()
         let rotated = page.bounds(for: .cropBox).applying(page.transform(for: .cropBox)).standardized

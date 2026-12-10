@@ -59,8 +59,9 @@ enum PageRendering {
         ctx.scaleBy(x: CGFloat(ctx.width) / bounds.width, y: CGFloat(ctx.height) / bounds.height)
         ctx.setFillColor(NSColor.white.cgColor)
         ctx.fill(bounds)
+        let previousFlags = redactions.map(\.shouldDisplay)
         for item in redactions { item.shouldDisplay = false }
-        defer { for item in redactions { item.shouldDisplay = true } }
+        defer { for (item, flag) in zip(redactions, previousFlags) { item.shouldDisplay = flag } }
         ctx.saveGState()
         let rotated = page.bounds(for: .cropBox).applying(page.transform(for: .cropBox)).standardized
         ctx.translateBy(x: -rotated.minX, y: -rotated.minY)
@@ -221,7 +222,7 @@ enum PageRendering {
         return result
     }
     @MainActor static func recognize(_ page: PDFPage) async throws -> [OCRLine] {
-        let bitmap = try image(page)
+        let bitmap = try sanitizedImage(page)
         let (box, transform) = try geometry(page)
         let job = Task.detached(priority: .userInitiated) {
             try recognizeBitmap(bitmap, box: box, transform: transform)

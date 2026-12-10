@@ -62,20 +62,7 @@ extension PDFController {
         var changes = [(page: PDFPage, before: CGRect, after: CGRect)]()
         for n in numbers {
             let page = try self.page(n)
-            let geometry = try PageGeometryEngine(page)
-            let display = geometry.displayBounds
-            let croppedDisplay = CGRect(
-                x: display.minX + CGFloat(insets.left),
-                y: display.minY + CGFloat(insets.bottom),
-                width: display.width - CGFloat(insets.left + insets.right),
-                height: display.height - CGFloat(insets.top + insets.bottom)
-            )
-            guard croppedDisplay.width >= 36, croppedDisplay.height >= 36 else {
-                throw WorkspaceError("第 \(n) 页裁剪后尺寸过小（至少需保留 36×36 点）。")
-            }
-            let newCrop = croppedDisplay.applying(geometry.toDisplay.inverted()).standardized
-                .intersection(page.bounds(for: .mediaBox))
-            guard !newCrop.isEmpty else { throw WorkspaceError("第 \(n) 页裁剪框无效。") }
+            let newCrop = try proposedCropBounds(insets, page: page, number: n)
             changes.append((page, page.bounds(for: .cropBox), newCrop))
         }
         edit("裁剪页面", pages: changes.map(\.page)) {
@@ -83,6 +70,24 @@ extension PDFController {
         } revert: {
             for item in changes { item.page.setBounds(item.before, for: .cropBox) }
         }
+    }
+
+    func proposedCropBounds(_ insets: CropInsets, page: PDFPage, number: Int) throws -> CGRect {
+        let geometry = try PageGeometryEngine(page)
+        let display = geometry.displayBounds
+        let croppedDisplay = CGRect(
+            x: display.minX + CGFloat(insets.left),
+            y: display.minY + CGFloat(insets.bottom),
+            width: display.width - CGFloat(insets.left + insets.right),
+            height: display.height - CGFloat(insets.top + insets.bottom)
+        )
+        guard croppedDisplay.width >= 36, croppedDisplay.height >= 36 else {
+            throw WorkspaceError("第 \(number) 页裁剪后尺寸过小（至少需保留 36×36 点）。")
+        }
+        let newCrop = croppedDisplay.applying(geometry.toDisplay.inverted()).standardized
+            .intersection(page.bounds(for: .mediaBox))
+        guard !newCrop.isEmpty else { throw WorkspaceError("第 \(number) 页裁剪框无效。") }
+        return newCrop
     }
 
     func resetCrop(scope: CropScope) throws {

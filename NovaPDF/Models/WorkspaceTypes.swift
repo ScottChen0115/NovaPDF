@@ -8,7 +8,7 @@ enum SidebarTab: String, CaseIterable {
         switch self { case .pages: "rectangle.grid.1x2"; case .outline: "list.bullet.indent"; case .annotations: "text.bubble" }
     }
 }
-enum Ink: String, CaseIterable {
+enum Ink: String, CaseIterable, Sendable {
     case yellow, mint, sky, rose, lavender
     var title: String { switch self { case .yellow: "琥珀黄"; case .mint: "薄荷绿"; case .sky: "天空蓝"; case .rose: "珊瑚粉"; case .lavender: "淡紫" } }
     var color: NSColor {
