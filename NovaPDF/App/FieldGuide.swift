@@ -74,11 +74,11 @@ import PDFKit
         }
         // Embed bookmarks before finalizing the source PDF. Assigning a new PDFKit
         // outlineRoot afterwards can appear to work in memory but disappear on save.
-        let chapters: [[CFString: Any]] = titles.enumerated().map { index, title in
-            [kCGPDFOutlineTitle: title.replacingOccurrences(of: "\n", with: " "),
-             kCGPDFOutlineDestination: NSNumber(value: index + 1)]
+        let chapters: [[String: Any]] = titles.enumerated().map { index, title in
+            [kCGPDFOutlineTitle as String: title.replacingOccurrences(of: "\n", with: " "),
+             kCGPDFOutlineDestination as String: index + 1]
         }
-        context.setOutline([kCGPDFOutlineChildren: chapters] as CFDictionary)
+        CGPDFContextSetOutline(context, [kCGPDFOutlineChildren as String: chapters] as CFDictionary)
         context.closePDF()
         return PDFDocument(data: data as Data) ?? PDFDocument()
     }
