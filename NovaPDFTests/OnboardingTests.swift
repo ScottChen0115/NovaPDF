@@ -70,7 +70,12 @@ final class OnboardingTests: XCTestCase {
             }
             original += pageText.substring(with: span)
         }
-        XCTAssertEqual(original.precomposedStringWithCompatibilityMapping, typed)
+        // PDFKit may include the synthetic end-of-line in range(at:on:)
+        // even when selection.string and our literal regex match end at the last glyph.
+        // Accept at most one line terminator, never whitespace inside/preceding the title.
+        let native = original.precomposedStringWithCompatibilityMapping
+        XCTAssertTrue([typed, typed + "\n", typed + "\r", typed + "\r\n"].contains(native),
+                      "Unexpected native PDFKit selection boundary: \(String(reflecting: native))")
     }
 
     func testLiteralFindPreservesOriginalUTF16OffsetsAndExplicitRegexStaysExact() throws {
