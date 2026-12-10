@@ -70,9 +70,10 @@ extension PDFController {
                 project.select(nil)
                 revealCitation(citation.page, quote: citation.quote)
             }
-        } else if let active = project.activeDocumentID {
-            project.navigate(to: active, pageNumber: citation.page, quote: citation.quote)
         } else {
+            // A legacy page-only reference in the editable document must not
+            // drift to whichever linked tab happens to be visible today.
+            project.select(nil)
             revealCitation(citation.page, quote: citation.quote)
         }
     }
@@ -81,8 +82,11 @@ extension PDFController {
         guard let page = try? page(number) else { return }
         let reader = view
         let candidate = document.allowsCopying ? quote.flatMap { try? exactSelection($0, on: page) } : nil
-        let selected = safeSelectionText(candidate) != nil ? candidate : nil
-        let bounds = selected?.bounds(for: page).intersection(page.bounds(for: .cropBox))
+        let crop = page.bounds(for: .cropBox)
+        let selected = candidate.flatMap { selection in
+            safeSelectionText(selection) != nil && crop.contains(selection.bounds(for: page)) ? selection : nil
+        }
+        let bounds = selected?.bounds(for: page)
         let target = bounds.flatMap { $0.isNull || $0.isEmpty ? nil : $0 }
         jump(page, rect: target)
         if let target, let scroll = reader.documentView?.enclosingScrollView {

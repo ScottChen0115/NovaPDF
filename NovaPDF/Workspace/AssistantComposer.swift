@@ -15,14 +15,14 @@ final class ComposerTextView: NSTextView {
         super.keyDown(with: event)
     }
 }
-struct AssistantComposer: NSViewRepresentable {
+@MainActor struct AssistantComposer: NSViewRepresentable {
     @Binding var text: String
     let insertion: ComposerInsertion?
     let mentionOpen: Bool
-    let onCaret: (MentionDraft?, MentionPlacement) -> Void
+    let onCaret: @MainActor (MentionDraft?, MentionPlacement) -> Void
     let onKey: (UInt16) -> Bool
     var send: () -> Void
-    final class Coordinator: NSObject, NSTextViewDelegate {
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: AssistantComposer
         var appliedInsertion: UUID?
         init(_ parent: AssistantComposer) { self.parent = parent }
@@ -46,7 +46,9 @@ struct AssistantComposer: NSViewRepresentable {
             }
             // Programmatic selection restoration may also post the delegate event
             // during updateNSView; defer SwiftUI state changes until after update.
-            Task { @MainActor [weak self] in self?.parent.onCaret(token, point) }
+            let position = point
+            let publish = parent.onCaret
+            Task { @MainActor in publish(token, position) }
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }

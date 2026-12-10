@@ -22,6 +22,10 @@ struct AgentPanel: View {
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text("文档助手").font(.system(size: 13.5, weight: .semibold))
+                    if let linked = agent.pdf.project.activeDocument {
+                        Label(linked.displayName + " · 只读", systemImage: "lock")
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
                     Menu {
                         ForEach(activeProvider.models, id: \.self) { candidate in
                             Button {
@@ -53,7 +57,7 @@ struct AgentPanel: View {
                 HStack(spacing: 2) {
                     Menu {
                         Button("新对话") { agent.reset() }
-                        if !agent.pdf.session.sensitiveEdits {
+                        if agent.pdf.project.activeDocumentID == nil, !agent.pdf.session.sensitiveEdits {
                             if !agent.storedChats.isEmpty { Divider() }
                             ForEach(agent.storedChats) { chat in
                                 Menu(chat.title) {
@@ -396,7 +400,10 @@ private struct MessageView: View {
                     .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(DesignTokens.borderSubtle, lineWidth: 0.5))
                 }
                 if !row.text.isEmpty {
-                    MarkdownReply(source: row.text, onWorkspaceCite: agent.pdf.revealWorkspaceCitation).equatable()
+                    MarkdownReply(source: row.text, onWorkspaceCite: { citation in
+                        agent.pdf.revealWorkspaceCitation(.init(page: citation.page, quote: citation.quote,
+                                                               documentName: citation.documentName ?? row.sourceName))
+                    }).equatable()
                 }
                 if !row.actions.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {

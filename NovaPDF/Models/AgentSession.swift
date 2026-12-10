@@ -7,6 +7,7 @@ struct MessageRow: Identifiable {
     var text: String
     var thinking = ""
     var actions: [ActionPill] = []
+    var sourceName: String? = nil
 }
 @MainActor @Observable final class AgentSession {
     typealias Completion = @Sendable (APIConfiguration, [ChatMessage], Bool, [ToolSchema]?,
@@ -157,9 +158,10 @@ struct MessageRow: Identifiable {
                 }
                 liveAction = ""
             }
+            let sourceName = activeID.flatMap { WorkspaceSourceLabels(pdf: pdf).label(for: $0)?.name }
             for round in 0...10 {
                 try validate()
-                rows.append(.init(isUser: false, text: ""))
+                rows.append(.init(isUser: false, text: "", sourceName: sourceName))
                 let row = rows.count - 1
                 let message = try await completion(config, ContextBudget.compact(history), thinking,
                     round < 10 ? schemas : nil) { [weak self] text, thought in
@@ -222,7 +224,8 @@ struct MessageRow: Identifiable {
     }
 
     func deleteHistory(_ chat: WorkspaceChat) async {
-        guard !busy, let document = await pdf.session.chatDocument() else { return }
+        guard !busy, pdf.project.activeDocumentID == nil,
+              let document = await pdf.session.chatDocument() else { return }
         if chat.id == threadID {
             saveTask?.cancel()
             reset()
