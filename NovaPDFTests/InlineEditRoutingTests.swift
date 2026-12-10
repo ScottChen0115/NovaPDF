@@ -88,6 +88,22 @@ final class InlineEditRoutingTests: XCTestCase {
         XCTAssertTrue(page.annotations.isEmpty)
     }
 
+    @MainActor func testInlineNoteCanBeAcceptedAtItsPreviewedLocation() async throws {
+        let pdf = controller()
+        let page = try pdf.page(1)
+        let target = try XCTUnwrap(InlineEditTarget.fromSelection(try pdf.exactSelection("纸上阅读", on: page)))
+        let editing = InlineEditSession(target: target, revision: pdf.revision)
+        editing.choose(.note)
+        let agent = AgentSession(pdf: pdf) { _, _, _, _, _ in .assistant("Review note", thinking: "", calls: []) }
+        await editing.generate(agent: agent, config: try config())
+        let anchor = try XCTUnwrap(pdf.stagedDiff.activeHunk).anchorRect
+        XCTAssertEqual(anchor.size, CGSize(width: 22, height: 22))
+        XCTAssertTrue(page.annotations.isEmpty)
+        try pdf.stagedDiff.acceptCurrent(in: pdf)
+        let added = try XCTUnwrap(page.annotations.first { $0.type == "Text" && $0.contents == "Review note" })
+        XCTAssertEqual(added.bounds, anchor)
+    }
+
     @MainActor func testMockRewriteForSelectedFreeTextCanBeRejectedWithoutMutation() async throws {
         let pdf = controller()
         let item = pdf.textObject("Original", bounds: CGRect(x: 50, y: 50, width: 150, height: 30), format: .init())

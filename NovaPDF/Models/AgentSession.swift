@@ -38,6 +38,15 @@ struct MessageRow: Identifiable {
     init(pdf: PDFController, completion: @escaping Completion = DeepSeekService.stream) {
         self.pdf = pdf
         self.completion = completion
+        // A prior model/tool turn may contain a literal which has just become
+        // protected, including in thought or JPEG blocks. Drop the entire old
+        // request chain rather than guessing where that information appears.
+        pdf.session.onProtectionChanged = { [weak self] in
+            guard let self else { return }
+            self.saveTask?.cancel()
+            self.storedChats = []
+            self.reset()
+        }
     }
 
     func send(_ prompt: String) {
@@ -122,6 +131,8 @@ struct MessageRow: Identifiable {
                         liveAction = Self.activity(call)
                         await Task.yield()
                         let result = try await executor.execute(call)
+                        try Task.checkCancellation()
+                        guard runThread == threadID, rows.indices.contains(row) else { throw CancellationError() }
                         rows[row].actions.append(result.pill)
                         let content = ContextBudget.toolText(result.content, page: result.pill.page.flatMap(pdf.number(of:)))
                         history.append(.init(role: "tool", content: content, tool_call_id: call.id, jpeg: result.jpeg))
@@ -131,6 +142,7 @@ struct MessageRow: Identifiable {
                         }
                     } catch {
                         if Task.isCancelled {
+                            guard runThread == threadID else { throw CancellationError() }
                             for skipped in calls[index...] {
                                 history.append(.init(role: "tool", content: "Cancelled by user.", tool_call_id: skipped.id))
                             }

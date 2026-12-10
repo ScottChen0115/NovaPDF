@@ -42,6 +42,21 @@ final class RedactionTests: XCTestCase {
         XCTAssertEqual(pdf.safeSelectionText(publicText), "Public header")
     }
 
+    @MainActor func testNewlyProtectedGeometryDropsPreviouslyCapturedChatAndToolPayloads() throws {
+        let pdf = PDFController(document: try makeSensitiveFixture(), name: "test.pdf", undo: UndoManager())
+        defer { pdf.closeSession() }
+        let agent = AgentSession(pdf: pdf)
+        let secret = "CONFIDENTIAL_SECRET_9981"
+        agent.history.append(.init(role: "tool", content: secret))
+        agent.rows.append(.init(isUser: false, text: secret))
+        _ = try pdf.markRedactions(matching: secret)
+        XCTAssertTrue(agent.rows.isEmpty)
+        XCTAssertEqual(agent.history.map(\.role), ["system"])
+        agent.history.append(.init(role: "assistant", content: "Public header"))
+        _ = try pdf.markRedactions(matching: "Public header")
+        XCTAssertEqual(agent.history.map(\.role), ["system"])
+    }
+
     @MainActor func testCoveredFreeTextCannotReappearInKnowledge() throws {
         let pdf = PDFController(document: try makeSensitiveFixture(), name: "test.pdf", undo: UndoManager())
         defer { pdf.closeSession() }

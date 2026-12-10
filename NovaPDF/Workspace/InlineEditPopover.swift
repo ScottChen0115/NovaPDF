@@ -217,8 +217,14 @@ enum InlineEditShortcut: Equatable {
             _ = try target.verifiedSource(in: pdf, revision: revision)
             guard let pageNumber = pdf.number(of: target.page) else { throw WorkspaceError("目标页面已移除。") }
             let kind: ProposedHunk.Kind
+            var anchor = target.bounds
             if createsNote {
-                kind = .note(point: CGPoint(x: target.bounds.midX, y: target.bounds.midY), text: result)
+                let crop = target.page.bounds(for: .cropBox).standardized
+                let width = min(22, crop.width), height = min(22, crop.height)
+                anchor = CGRect(x: max(crop.minX, min(target.bounds.midX, crop.maxX - width)),
+                                y: max(crop.minY, min(target.bounds.midY, crop.maxY - height)),
+                                width: width, height: height)
+                kind = .note(point: anchor.origin, text: result)
             } else if case .annotation = target.scope {
                 kind = .replaceAnnotation(oldText: target.source, newText: result)
             } else {
@@ -229,7 +235,7 @@ enum InlineEditShortcut: Equatable {
             if pdf.presentation.inlineEdit === self { pdf.presentation.inlineEdit = nil }
             pdf.presentation.boxedRegion = nil
             pdf.dismissSelection()
-            pdf.stagedDiff.stage([ProposedHunk(pageNumber: pageNumber, anchorRect: target.bounds, rationale: "原位 AI 编辑", kind: kind)])
+            pdf.stagedDiff.stage([ProposedHunk(pageNumber: pageNumber, anchorRect: anchor, rationale: "原位 AI 编辑", kind: kind)])
             pdf.focusCanvas()
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }

@@ -22,6 +22,7 @@ enum DocumentDelta {
     // A visible sidebar cell may still own the latest image after NSCache evicts it.
     @ObservationIgnored weak var displayedPreview: NSImage?
     @ObservationIgnored var previewRevision: Int?
+    @ObservationIgnored var lastProtectedRects = [CGRect]()
     var baselineRevision = 0
     var revision = 0
     init(sourceIndex: Int?) { self.sourceIndex = sourceIndex }
@@ -42,6 +43,8 @@ enum DocumentDelta {
     @ObservationIgnored private var carriedPages = [Int: Int]()
     /// Once any redaction has been created, prior history can contain its old wording.
     private(set) var sensitiveEdits = false
+    /// Synchronize the live model conversation with changes to protected geometry.
+    @ObservationIgnored var onProtectionChanged: (() -> Void)?
 
     private func preparePersistence(for lease: SnapshotLease?) {
         guard let lease, !document.isEncrypted else {
@@ -128,7 +131,15 @@ enum DocumentDelta {
     }
 
     func invalidate(_ pages: Set<PDFPage>) {
-        if !sensitiveEdits, pages.contains(where: { $0.annotations.contains(where: \.isRedaction) }) {
+        var newlyProtected = false
+        for page in pages {
+            let record = record(for: page)
+            let rects = page.annotations.filter(\.isRedaction).map(\.bounds)
+            if rects.contains(where: { !record.lastProtectedRects.contains($0) }) { newlyProtected = true }
+            record.lastProtectedRects = rects
+        }
+        if newlyProtected { onProtectionChanged?() }
+        if !sensitiveEdits, newlyProtected {
             sensitiveEdits = true
             // In-memory revision checks already invalidate the live page; purge older
             // persisted text and display history from before the redaction existed.
