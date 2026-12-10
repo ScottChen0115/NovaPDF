@@ -19,9 +19,18 @@ final class OnboardingTests: XCTestCase {
         let markers = ["原位AI", "画布Diff", "双文档语义比对"]
         for (index, marker) in markers.enumerated() {
             let page = try XCTUnwrap(guide.page(at: index))
-            let text = try XCTUnwrap(page.string).filter { !$0.isWhitespace }
+            let extracted = try XCTUnwrap(page.string)
+            let text = extracted.filter { !$0.isWhitespace }
+            if !text.contains(marker) {
+                // Store only the synthetic guide, with the exact native text for cross-OS diagnosis.
+                let artifact = XCTAttachment(data: file, uniformTypeIdentifier: "com.adobe.pdf")
+                artifact.name = "Generated field guide – missing workflow on page \(index + 1)"
+                artifact.lifetime = .keepAlways
+                add(artifact)
+            }
             XCTAssertTrue(text.contains("4.0旗舰版"), "Missing edition on page \(index + 1)")
-            XCTAssertTrue(text.contains(marker), "Missing searchable workflow on page \(index + 1)")
+            XCTAssertTrue(text.contains(marker),
+                          "Missing searchable workflow ‘\(marker)’ on page \(index + 1). PDFKit extracted: \(extracted)")
             XCTAssertTrue(page.annotations.isEmpty)
             XCTAssertTrue(outline.child(at: index)?.destination?.page === page)
         }
