@@ -72,6 +72,7 @@ final class DocumentComparisonSession: Identifiable {
             guard isCurrent else { throw WorkspaceError("主文档已修改，请重新开始对比。") }
             progress = left.pageCount + right.pageCount
             result = report
+            pdf?.copilot.comparisonFinished(id: id, modified: report.count(.modified))
         } catch is CancellationError {
             progress = 0; scanned = 0; unreadPages = 0
         } catch { failure = error.localizedDescription }
@@ -105,6 +106,16 @@ final class DocumentComparisonSession: Identifiable {
         guard unreadPages > 0 else { return report }
         return report + "\n有 \(unreadPages) 页没有可比较的正文（可能是空白、图像或已脱敏）；此报告不涵盖这些页面的视觉变化。\n"
     }
+
+    var copilotSuggestion: ProactiveCopilot.Suggestion? {
+        guard isCurrent, let pdf, pdf.isAgentBusy?() != true, let suggestion = pdf.copilot.visible,
+              case .changes(let comparisonID, _) = suggestion, comparisonID == id else { return nil }
+        return suggestion
+    }
+
+    func runCopilotSuggestion() { pdf?.activateCopilotSuggestion() }
+    func muteCopilot() { pdf?.copilot.muteSession() }
+    func clearCopilot() { pdf?.copilot.clearComparison(id: id) }
 
     func riskPrompt() -> String? {
         guard isCurrent, let result, !result.changes.isEmpty else { return nil }
@@ -167,6 +178,7 @@ extension PDFController {
     private func startComparison(left: ProjectDocument?, right: ProjectDocument?) {
         guard !sessionClosed else { return }
         if isPrimaryDocumentActive { view.finishInline() }
+        copilot.clear()
         do { comparison = try DocumentComparisonSession(pdf: self, left: left, right: right) }
         catch { self.error = error.localizedDescription }
     }
@@ -194,7 +206,8 @@ struct DocumentCompareView: View {
                         Text("\(comparison.unreadPages) 页无可比较正文").foregroundStyle(DesignTokens.warning)
                     }
                 }
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                if comparison.copilotSuggestion != nil { Button("关闭") { dismiss() } }
+                else { Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction) }
             }
             .padding(.horizontal, 17).padding(.vertical, 12)
             controls
@@ -210,6 +223,16 @@ struct DocumentCompareView: View {
                                        description: Text("请关闭并重新开始对比。"))
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if let suggestion = comparison.copilotSuggestion {
+                CopilotCapsule(suggestion: suggestion, accept: {
+                    comparison.runCopilotSuggestion()
+                    dismiss()
+                }, dismiss: comparison.muteCopilot, sheetShortcuts: true)
+                .padding(13)
+            }
+        }
+        .onDisappear(perform: comparison.clearCopilot)
         .frame(minWidth: 860, idealWidth: 1_140, minHeight: 515, idealHeight: 680)
         .tint(DesignTokens.accentPrimary)
         .task { await comparison.start() }

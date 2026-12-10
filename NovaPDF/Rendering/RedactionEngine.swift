@@ -233,9 +233,11 @@ enum ExportVerifier {
 }
 
 extension PDFController {
-    func exportRedactedCopy() {
-        guard document.allowsPrinting else { error = "此文档限制安全导出。"; return }
+    func exportRedactedCopy(validating: (@MainActor () -> Bool)? = nil) {
+        guard document.allowsPrinting, canPerformPrimaryActions, !sessionClosed,
+              validating?() != false else { error = "此文档限制安全导出，或待审阅范围已改变。"; return }
         view.finishInline()
+        let before = revision
         let plan = RedactionPlanner.plan(for: document)
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
@@ -245,7 +247,12 @@ extension PDFController {
             : "将对 \(plan.pageIndicesToSanitize.count) 个含脱敏/遮盖的页面执行像素级真擦除，其余 \(count - plan.pageIndicesToSanitize.count) 页保留清晰矢量与可选文字。"
         panel.nameFieldStringValue = (name as NSString).deletingPathExtension + "（安全脱敏）.pdf"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard url.standardizedFileURL != sourceURL?()?.standardizedFileURL else {
+        guard revision == before, !sessionClosed, canPerformPrimaryActions,
+              document.allowsPrinting, validating?() != false else {
+            error = "文档或已采纳的脱敏区域已改变；未导出。"
+            return
+        }
+        guard url.resolvingSymlinksInPath().standardizedFileURL != sourceURL?()?.resolvingSymlinksInPath().standardizedFileURL else {
             error = "请选择与可编辑原件不同的文件名。"
             return
         }

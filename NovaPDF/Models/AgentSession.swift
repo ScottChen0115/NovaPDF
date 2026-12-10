@@ -21,6 +21,7 @@ struct MessageRow: Identifiable {
     @ObservationIgnored private var credentialValues = Set<String>()
     var input = ""
     var mentions = [WorkspaceMention]()
+    private(set) var privacyPlaybookReport: PrivacyScanReport?
     @ObservationIgnored private var conversationActiveID: UUID?
     var deep = false
     var busy = false
@@ -48,7 +49,49 @@ struct MessageRow: Identifiable {
             guard let self else { return }
             self.saveTask?.cancel()
             self.storedChats = []
+            let exportAuthorization = self.privacyPlaybookReport
             self.reset()
+            // The report contains opaque IDs and coordinates only. Preserve just
+            // that export eligibility; never restore any pre-redaction messages.
+            self.privacyPlaybookReport = exportAuthorization
+        }
+    }
+
+    func startPlaybook(_ request: DomainPlaybookRequest, configuration: APIConfiguration? = nil) {
+        guard !busy, !pdf.sessionClosed else { return }
+        let available = configuration ?? (request.useModel ? (try? APISettings.current()) : nil)
+        let source = pdf.project.activeDocumentID
+        if conversationActiveID != source {
+            reset()
+            conversationActiveID = source
+        }
+        let runThread = threadID
+        let title = request.kind.rawValue + (request.kind == .contract ? " · " + request.stance.rawValue : "")
+        rows.append(.init(isUser: true, text: title))
+        notice = nil
+        liveAction = "正在执行：\(title)…"
+        busy = true
+        runner = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.busy = false
+                self.liveAction = ""
+                self.runner = nil
+            }
+            do {
+                let report = try await DomainPlaybooks(agent: self).run(request, configuration: available)
+                try Task.checkCancellation()
+                guard self.threadID == runThread, self.pdf.project.activeDocumentID == source else {
+                    throw WorkspaceError("活动文档已切换，未显示旧工作流结果。")
+                }
+                if let privacy = report.privacy { self.privacyPlaybookReport = privacy }
+                let sourceName = source.flatMap { WorkspaceSourceLabels(pdf: self.pdf).label(for: $0)?.name }
+                self.rows.append(.init(isUser: false, text: report.markdown, actions: report.actions, sourceName: sourceName))
+                if source == nil && request.kind != .privacy { self.saveHistory() }
+            } catch {
+                guard self.threadID == runThread else { return }
+                self.notice = Task.isCancelled ? "工作流已停止。" : error.localizedDescription
+            }
         }
     }
 
@@ -109,6 +152,7 @@ struct MessageRow: Identifiable {
         threadID = UUID()
         rows = []
         mentions.removeAll()
+        privacyPlaybookReport = nil
         history = [Self.systemPrompt]
         notice = nil
         pendingApproval = nil

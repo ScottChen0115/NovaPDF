@@ -309,8 +309,13 @@ extension ReadingView {
                 owner.tool = .pointer
                 owner.select(a)
             } else if g.tool == .redaction, r.width >= 2, r.height >= 2 {
+                // Inspect locally before the new area becomes masked. Only retain a category.
+                let category: SensitiveCategory? = owner.copilot.canInspectLocally
+                    ? owner.safeSelectionText(g.page.selection(for: r)).flatMap(SensitiveCategory.detect(in:))
+                    : nil
                 let a = InkBuilder.redactionAnnotation(rect: r)
                 owner.add([(g.page, a)], title: "标记脱敏区域")
+                if let category { owner.copilot.didMarkSensitiveRegion(category) }
                 owner.tool = .pointer
                 owner.select(a)
             } else if [.line, .arrow].contains(g.tool),

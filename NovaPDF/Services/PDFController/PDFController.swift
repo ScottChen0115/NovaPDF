@@ -15,6 +15,7 @@ final class PDFController: NSObject {
     var view: ReadingView { activeSecondary ? (secondary ?? primary) : primary }
     let presentation = WorkspacePresentation()
     let stagedDiff = StagedDiffStore()
+    let copilot: ProactiveCopilot
     let undo: UndoManager
     var comparison: DocumentComparisonSession?
     var mode = WorkspaceMode.read {
@@ -57,6 +58,7 @@ final class PDFController: NSObject {
     var canUndo = false
     var canRedo = false
     @ObservationIgnored var askAgent: ((String) -> Void)?
+    @ObservationIgnored var isAgentBusy: (() -> Bool)?
     @ObservationIgnored var saveFile: (() -> Void)?
     @ObservationIgnored var sourceURL: (() -> URL?)?
     var draft: NoteDraft?
@@ -65,8 +67,10 @@ final class PDFController: NSObject {
     @ObservationIgnored var focusSearch: (() -> Void)?
     @ObservationIgnored var copiedObject: PDFAnnotation?
 
-    init(document: PDFDocument, name: String, undo: UndoManager, lease: SnapshotLease? = nil) {
+    init(document: PDFDocument, name: String, undo: UndoManager, lease: SnapshotLease? = nil,
+         copilot: ProactiveCopilot? = nil) {
         session = DocumentSession(document: document, lease: lease)
+        self.copilot = copilot ?? ProactiveCopilot()
         self.name = name
         self.undo = undo
         self.isLocked = document.isLocked
@@ -153,6 +157,7 @@ final class PDFController: NSObject {
         sessionClosed = true
         project.close()
         stagedDiff.rejectAll()
+        copilot.muteSession()
         Task { [knowledge = session.knowledge] in await knowledge.close() }
         cancelBatchOCR()
         primary.citationTask?.cancel(); secondary?.citationTask?.cancel()
@@ -280,8 +285,10 @@ final class PDFController: NSObject {
         }
         guard !changes.isEmpty else { throw WorkspaceError("选区中没有文字。") }
         add(changes, title: "标记选段")
+        let marked = changes.map(\.1)
+        if type == .highlight { recordCopilotHighlight(marked) }
         view.clearSelection()
-        return changes.map(\.1)
+        return marked
     }
 
     func note(on page: PDFPage, at point: CGPoint, text: String, type: PDFAnnotationSubtype, box displayBox: PDFDisplayBox = .cropBox) throws -> PDFAnnotation {

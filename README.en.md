@@ -1,4 +1,4 @@
-# NovaPDF 3.0
+# NovaPDF 4.0
 
 [简体中文](README.md)
 
@@ -8,13 +8,24 @@ NovaPDF is a native macOS PDF reader and editor built with Swift 6, AppKit, Swif
 
 NovaPDF requires **macOS 14.0 or later** and supports Apple Silicon and Intel Macs.
 
-- **Install the app.** Download `NovaPDF-v3.0.0-macOS-Universal.dmg`, open it, and drag `NovaPDF.app` into Applications. If macOS blocks the first launch, check the download against the release checksum before approving it in System Settings → Privacy & Security. [GitHub Releases](https://github.com/ScottChen0115/NovaPDF/releases)
-- **Build from source.** Open `NovaPDF.xcodeproj` in an Xcode version that supports Swift 6. Select the `NovaPDF` scheme and your Mac, then press ⌘R. The NovaPDF 3.0 guide opens on first launch.
+- **This branch is source-only.** Check out `phase-v4/cursor-for-pdf` for 4.0. The branch does not publish a 4.0 DMG or tag. [Existing releases](https://github.com/ScottChen0115/NovaPDF/releases) are separate.
+- **Build from source.** Open `NovaPDF.xcodeproj` in an Xcode version that supports Swift 6. Select the `NovaPDF` scheme and your Mac, then press ⌘R. The NovaPDF 4.0 guide opens on first launch.
 
 ```sh
 xcodebuild -scheme NovaPDF -destination 'platform=macOS' build
 xcodebuild -scheme NovaPDF -destination 'platform=macOS' test
 ```
+
+## Start with a real edit
+
+Select text and press **⌘K** (or **⌘I**) to request a rewrite from your configured provider. The red line and green preview belong to the view, not the PDF. **⌘Y** accepts one proposal, **⌘N** rejects it, and **⇧⌘Y** accepts a batch in one undo transaction. With no selection, ⌘K opens the command palette; ⇧⌘P opens it directly. Double-click with the original-text tool to edit a whole paragraph.
+
+- **Read together:** ⇧⌘O attaches read-only PDFs; tabs and a second pane preserve the original document's edit and save target. Use @ to select documents, page ranges, sections, tables or annotations. Document-qualified citations open the named source.
+- **Compare revisions:** ⌥⌘D opens a two-reader view with paragraph and word differences, source locations, filters, and explicit Markdown export.
+- **Extract evidence:** hover over a detected table for Markdown, CSV or interpretation. The assistant offers academic, contract, financial cross-check and privacy review workflows. Layout, extraction, comparison and candidate detection work locally. A configured provider is necessary for model-generated prose.
+- **Protect the original:** accepting privacy marks does not destroy source text. Use the separate verified redacted-copy export before sharing. Settings can clear the local SQLite index and stored conversation history.
+
+See the [4.0 architecture and measurement report](docs/architecture/phase5-novapdf-4.0-status.md) for benchmark scope, limits and security boundaries.
 
 ## Read and edit
 
@@ -31,7 +42,9 @@ xcodebuild -scheme NovaPDF -destination 'platform=macOS' test
 | Action | Shortcut |
 |---|---|
 | Open, save, save as | ⌘O, ⌘S, ⇧⌘S |
-| Command palette, including page jumps | ⌘K |
+| Command palette, including page jumps | ⇧⌘P (also ⌘K without a text selection) |
+| Inline rewrite / shortcut guide | ⌘K or ⌘I with a text selection / ⌘/ |
+| Link a reference PDF / compare versions | ⇧⌘O / ⌥⌘D |
 | Find, next match, previous match | ⌘F, ⌘G, ⇧⌘G |
 | Toggle split view, full screen | ⌃⌘D, ⌃⌘F |
 | Zoom in, zoom out, actual size, fit page | ⌘+, ⌘−, ⌘0, ⌘9 |

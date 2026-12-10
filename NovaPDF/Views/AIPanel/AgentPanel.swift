@@ -8,6 +8,7 @@ struct AgentPanel: View {
     @Bindable var agent: AgentSession
     @State private var isPinned = true
     @State private var composerHovered = false
+    @State private var launchPlaybook: DomainPlaybook?
     private var activeProvider: LLMProviderKind { LLMProviderKind(rawValue: providerRaw) ?? .deepSeek }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -56,6 +57,18 @@ struct AgentPanel: View {
                 Spacer()
                 HStack(spacing: 2) {
                     Menu {
+                        ForEach(DomainPlaybook.allCases) { playbook in
+                            Button { launchPlaybook = playbook } label: {
+                                Label(playbook.rawValue, systemImage: playbook.icon)
+                            }.disabled(!canRun(playbook))
+                        }
+                    } label: { Image(systemName: "rectangle.grid.2x2") }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("专业工作流")
+                    .accessibilityLabel("专业工作流")
+                    .disabled(agent.busy)
+                    Menu {
                         Button("新对话") { agent.reset() }
                         if agent.pdf.project.activeDocumentID == nil, !agent.pdf.session.sensitiveEdits {
                             if !agent.storedChats.isEmpty { Divider() }
@@ -102,14 +115,9 @@ struct AgentPanel: View {
                         }
                         .padding(.top, 20)
                         VStack(spacing: 8) {
-                            ForEach(scenarios, id: \.title) { scenario in
-                                ScenarioCardButton(
-                                    title: scenario.title,
-                                    subtitle: scenario.subtitle,
-                                    icon: scenario.icon,
-                                    disabled: agent.busy || agent.pdf.isLocked,
-                                    action: scenario.action
-                                )
+                            ForEach(DomainPlaybook.allCases) { playbook in
+                                ScenarioCardButton(title: playbook.rawValue, subtitle: playbook.subtitle, icon: playbook.icon,
+                                                   disabled: !canRun(playbook)) { launchPlaybook = playbook }
                             }
                         }
                     }
@@ -126,6 +134,16 @@ struct AgentPanel: View {
                     .onChange(of: agent.rows.last?.actions.count) { _, _ in if isPinned { proxy.scrollTo("end", anchor: .bottom) } }
                     .contextMenu { Toggle("跟随回复", isOn: $isPinned) }
                 }
+            }
+            if let report = agent.privacyPlaybookReport, agent.pdf.canPerformPrimaryActions,
+               report.canExport(in: agent.pdf) {
+                HStack(spacing: 8) {
+                    Image(systemName: "eye.slash")
+                    Text("仅导出已采纳的脱敏标记").font(.caption)
+                    Spacer()
+                    Button("导出真脱敏副本…") { report.exportAcceptedCopy(in: agent.pdf) }
+                        .buttonStyle(.borderedProminent).controlSize(.small)
+                }.padding(.horizontal, 14).padding(.vertical, 8)
             }
             if let request = agent.pendingApproval {
                 let tint = request.isDestructive ? DesignTokens.warning : DesignTokens.accentPrimary
@@ -230,31 +248,22 @@ struct AgentPanel: View {
             .padding(14)
         }
         .background(.regularMaterial)
+        .sheet(item: $launchPlaybook) { choice in
+            PlaybookLaunchPane(choice: choice, usesWorkspace: !agent.pdf.project.documents.isEmpty) { request in
+                agent.startPlaybook(request)
+            }
+        }
         .task { await agent.refreshHistory() }
         .onReceive(NotificationCenter.default.publisher(for: .workspaceCacheCleared)) { _ in
             Task { await agent.refreshHistory() }
         }
     }
-    private var scenarios: [(title: String, subtitle: String, icon: String, action: () -> Void)] {
-        let pdf = agent.pdf
-        let reading: (String, String, String, () -> Void)
-        if pdf.hasTextLayer {
-            reading = ("按章节提炼要点", "生成结构化摘要并附可跳转页码引用", "list.bullet.rectangle", {
-                agent.send(pdf.outline.isEmpty ? "按页码范围提炼文档要点，注明已覆盖范围和引用。" : "按目录章节提炼要点，注明已覆盖范围和引用。")
-            })
-        } else {
-            reading = ("批量 OCR 并生成摘要", "识别扫描件文字层后自动梳理核心内容", "text.viewfinder", {
-                pdf.startBatchOCR(Array(0..<pdf.count).map { $0 + 1 }) { _ in
-                    agent.send("用新生成的文字层总结文档，注明已覆盖范围和页码引用。")
-                }
-            })
+    private func canRun(_ playbook: DomainPlaybook) -> Bool {
+        guard !agent.busy, !agent.pdf.sessionClosed else { return false }
+        switch playbook {
+        case .contract, .privacy: return agent.pdf.canPerformPrimaryActions && !agent.pdf.isLocked
+        case .academic, .finance: return !agent.pdf.isLocked || agent.pdf.project.activeDocumentID != nil
         }
-        return [
-            reading,
-            ("定位文档证据", "结合语义检索查找关键依据与原文出处", "magnifyingglass", { agent.input = "请定位支持以下问题的原文并标注引用：" }),
-            ("智能排查敏感信息", "识别隐私字段类型与页码，辅助真脱敏", pdf.pendingRedactionCount > 0 ? "eye.slash.fill" : "eye.slash",
-             { agent.send("请先排查文档中可能存在的敏感信息，报告类型和页码，不要输出完整敏感值。") })
-        ]
     }
 
     private func export() {
@@ -267,6 +276,52 @@ struct AgentPanel: View {
     }
 
     private var hairline: some View { Rectangle().fill(DesignTokens.dividerHairline).frame(height: 1) }
+}
+
+private struct PlaybookLaunchPane: View {
+    let choice: DomainPlaybook
+    let usesWorkspace: Bool
+    let onStart: (DomainPlaybookRequest) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var stance = ContractStance.neutral
+    @State private var pageRange = ""
+    @State private var compareProject = true
+    @State private var useModel = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(choice.rawValue, systemImage: choice.icon).font(.title3.weight(.semibold))
+            Text(choice.subtitle).font(.callout).foregroundStyle(.secondary)
+            if choice == .contract {
+                Picker("审阅立场", selection: $stance) {
+                    ForEach(ContractStance.allCases) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+            }
+            if choice == .finance || choice == .contract {
+                TextField("页码范围（如 1-5, 8；留空为全文）", text: $pageRange).textFieldStyle(.roundedBorder)
+            }
+            if choice == .academic, usesWorkspace {
+                Toggle("包括项目中的关联 PDF", isOn: $compareProject)
+            }
+            if choice != .finance {
+                Toggle(choice == .privacy ? "用已配置模型复核字段类型（不发送原文）" : "使用已配置模型分析选取后的证据",
+                       isOn: $useModel)
+                Text(choice == .privacy
+                     ? "模型仅收到随机编号、风险类型和结构上下文。脱敏必须逐条采纳，导出为独立副本。"
+                     : "无模型配置时会显示本地证据。模型结果须由你核对。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("运行工作流") {
+                    dismiss()
+                    onStart(.init(kind: choice, stance: stance, pageRange: pageRange,
+                                  compareProject: compareProject && usesWorkspace, useModel: useModel && choice != .finance))
+                }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+            }
+        }.padding(22).frame(width: 385)
+    }
 }
 
 private struct ScenarioCardButton: View {

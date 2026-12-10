@@ -65,6 +65,25 @@ actor PageWorker {
         }
     }
 
+    private var privacyDetector: LocalPrivacyDetector?
+
+    func privacyFindings(_ source: PageSource, maximum: Int) throws -> PrivacyPageScan {
+        try Task.checkCancellation()
+        recycleSearchReader(source)
+        return try autoreleasepool {
+            guard let (doc, index) = page(source), let pdfPage = doc.page(at: index) else {
+                throw WorkspaceError("无法读取隐私排查页面。")
+            }
+            let detector: LocalPrivacyDetector
+            if let privacyDetector { detector = privacyDetector }
+            else {
+                detector = try LocalPrivacyDetector()
+                privacyDetector = detector
+            }
+            return try PrivacyPageScanner.scan(pdfPage, detector: detector, maximum: maximum)
+        }
+    }
+
     func layout(_ source: PageSource, on number: Int, nearbyMarginSignatures: Set<String> = []) throws -> PageLayoutAST {
         try Task.checkCancellation()
         recycleSearchReader(source)

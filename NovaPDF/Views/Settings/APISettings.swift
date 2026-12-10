@@ -17,6 +17,7 @@ enum APISettings {
     }
 }
 struct SettingsView: View {
+    @AppStorage(ProactiveCopilot.settingsKey) private var proactiveCopilot = true
     @State private var provider = APISettings.provider
     @State private var vision = APISettings.vision
     @State private var testID = UUID()
@@ -68,6 +69,11 @@ struct SettingsView: View {
                     Button("保存设置") { save() }.keyboardShortcut(.defaultAction)
                 }
                 if !status.isEmpty { Text(status).font(.callout).textSelection(.enabled) }
+            }
+            Section("主动式副驾") {
+                Toggle("显示主动建议", isOn: $proactiveCopilot)
+                Text("建议只在本机判断。点击或按 Tab 才执行；按 Esc 可在当前工作区停止提示。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("本地知识库与缓存") {
                 LabeledContent("SQLite 占用", value: ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))

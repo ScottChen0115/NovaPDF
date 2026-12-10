@@ -6,6 +6,7 @@ struct WorkspaceView: View {
     let agent: AgentSession
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(ProactiveCopilot.settingsKey) private var proactiveEnabled = true
     @State private var breathing = false
     @State private var sidebarWidth: CGFloat = 210
     @State private var inspectorWidth: CGFloat = 330
@@ -71,6 +72,7 @@ struct WorkspaceView: View {
             }
         }
         .tint(DesignTokens.accentPrimary)
+        .onChange(of: proactiveEnabled) { _, enabled in pdf.copilot.settingsChanged(enabled) }
         .onChange(of: pdf.mode) { _, mode in
             if mode == .pages { pdf.sidebarVisible = true; pdf.sidebar = .pages }
             else { pdf.presentation.pageStudio = false }
@@ -137,6 +139,18 @@ struct WorkspaceView: View {
                     }.buttonStyle(.plain).modifier(FloatingBar())
                 }
                 Spacer()
+                if proactiveEnabled, !agent.busy, let suggestion = pdf.canvasCopilotSuggestion {
+                    HStack {
+                        Spacer()
+                        CopilotCapsule(suggestion: suggestion, accept: pdf.activateCopilotSuggestion, dismiss: pdf.copilot.muteSession)
+                    }
+                }
+                if pdf.copilot.scanning {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在本机查找同类脱敏项…").font(.caption)
+                    }.modifier(FloatingBar())
+                }
                 if !pdf.stagedDiff.hunks.isEmpty { StagedDiffReviewBar(pdf: pdf) }
                 if let notice = pdf.paragraphNotice {
                     Button { pdf.paragraphNotice = nil } label: {

@@ -1,4 +1,4 @@
-# NovaPDF 3.0
+# NovaPDF 4.0
 
 [English](README.en.md)
 
@@ -8,13 +8,29 @@ NovaPDF 是一款原生 macOS（Swift 6 + AppKit + SwiftUI + PDFKit）深度集�
 
 需要 **macOS 14.0 或更高版本**（支持 Apple Silicon 与 Intel Universal 架构）：
 
-- **直接安装**：从 [GitHub Releases](https://github.com/ScottChen0115/NovaPDF/releases) 下载 `NovaPDF-v3.0.0-macOS-Universal.dmg`，将 `NovaPDF.app` 拖入「应用程序」。若首次打开提示未公证，可在终端执行 `xattr -cr /Applications/NovaPDF.app` 后启动。
-- **源码编译**：使用支持 Swift 6 的 Xcode 打开 `NovaPDF.xcodeproj`，选择 `NovaPDF` 与本机 Mac 按 `⌘R`，首次启动会自动打开《NovaPDF 3.0 使用指南》。
+- **此分支如何安装**：4.0 在 `phase-v4/cursor-for-pdf` 独立开发分支提供源码，不存在本分支自动发布的 4.0 安装包。[原有正式发行版](https://github.com/ScottChen0115/NovaPDF/releases) 与此分支分开。
+- **源码编译**：使用支持 Swift 6 的 Xcode 打开 `NovaPDF.xcodeproj`，选择 `NovaPDF` 与本机 Mac 按 `⌘R`，首次启动会自动打开《NovaPDF 4.0 使用指南》。
 
 ```sh
 xcodebuild -scheme NovaPDF -destination 'platform=macOS' build
 xcodebuild -scheme NovaPDF -destination 'platform=macOS' test
 ```
+
+## 从一次改写开始
+
+1. 打开一份可编辑 PDF，选中一段文字，按 **⌘K**，输入「精简但保留数字」。也可按 **⌘I**，或点选区卡的「改写」。原位生成使用你在设置中配置的模型；没有接口也可以使用本地阅读、版面提取与比对。
+2. 模型回复先出现在原页：红线是旧文，绿框是提案。**⌘Y 接受、⌘N 拒绝、⇧⌘Y 整批接受**；整批只需一次 ⌘Z 即可撤回。未接受的内容不写入保存、打印或导出结果。「编辑原文」下双击或 ⌥ 点按一个自然段可直接多行编辑。
+3. 需要第二份材料？**⇧⌘O** 把它添加成只读关联文档。从项目栏切换标签、选择右侧分屏，或用 **⌥⌘D** 对比。助手中用 **@** 选文档、页段、目录、表格或批注；点击 `[合同.pdf · p.12]` 可回到相应文件。
+
+| 你想做什么 | 入口与结果 |
+|---|---|
+| 提取表格 | 指针悬停表格右上角：复制 Markdown、导出保留原始值的 CSV，或用当前模型解读。电子表格中宜按文本导入不可信数据。 |
+| 审论文或合同 | 助手的精读工作流给出带页码的材料；合同审查可选择立场，建议进入暂存，不会自动改原件。 |
+| 核查财报 | 本地对比可识别的表格、正文指标与增幅；单位或口径不明确时报告「无法核验」，不把不确定当错误。 |
+| 检查并销毁敏感内容 | 本地扫描 → 逐处采纳标记 → 用户另行导出**真脱敏副本**。画黑框或普通保存不是永久销毁。 |
+| 找回资料 | 同一磁盘文件再次打开可复用 SQLite 分块/向量；在助手顶栏选择历史线程，在设置中清空本地缓存。 |
+
+完整设计、性能方法与安全边界见[4.0 工程验收报告](docs/architecture/phase5-novapdf-4.0-status.md)。
 
 ## 阅读与编辑
 
@@ -31,7 +47,9 @@ xcodebuild -scheme NovaPDF -destination 'platform=macOS' test
 | 操作 | 快捷键 |
 |---|---|
 | 打开、保存、另存为 | ⌘O、⌘S、⇧⌘S |
-| 命令面板，输入页码可跳转 | ⌘K |
+| 命令面板，输入页码可跳转 | ⇧⌘P；无文字选区时也可按 ⌘K |
+| 原位改写／快捷键速查 | 选中后 ⌘K 或 ⌘I／⌘/ |
+| 关联参考文档／比较两个版本 | ⇧⌘O／⌥⌘D |
 | 查找、下一个、上一个匹配 | ⌘F、⌘G、⇧⌘G |
 | 切换分屏、全屏 | ⌃⌘D、⌃⌘F |
 | 放大、缩小、实际大小、适应页面 | ⌘+、⌘−、⌘0、⌘9 |
@@ -57,9 +75,9 @@ xcodebuild -scheme NovaPDF -destination 'platform=macOS' test
 - 助手可在本地按关键词和语义检索段落。点击回复中的页码引用可在画布定位原文，完整对话可保存为 Markdown。
 - 启用支持图像输入的模型后，助手可请求查看整页或裁片。每次发送前会显示目标接口并请你确认。
 - 从「编辑 → 批量 OCR」选择当前页、指定范围或全书扫描页。识别在本机进行，可取消，写入的文字层可一次撤销。
-- 助手可编辑目录、按范围裁剪或预览脱敏匹配。批量裁剪和脱敏标记需要确认，真脱敏副本从画布手动导出。
+- 助手可提出目录、批注、裁剪或脱敏标记等更改，先在暂存审阅条中接受或拒绝。真脱敏副本必须另行导出。
 
-实现与验收见 [Phase 4 状态](docs/architecture/phase4-status.md)。
+前一版的架构记录见 [Phase 4 状态](docs/architecture/phase4-status.md)；本分支的变更与验证见 [4.0 工程验收报告](docs/architecture/phase5-novapdf-4.0-status.md)。
 
 ## 许可证
 

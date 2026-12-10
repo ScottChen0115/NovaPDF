@@ -126,6 +126,17 @@ import PDFKit
             if pdf.presentation.preview != nil { pdf.closeLiveInspector(); return }
             if pdf.presentation.selectedRegion != nil || pdf.presentation.answer != nil { pdf.dismissSelection(); return }
             if pdf.showSearch { pdf.closeFind(); return }
+            if pdf.canvasCopilotSuggestion != nil || pdf.copilot.scanning, !(firstResponder is NSText) {
+                pdf.copilot.muteSession(); return
+            }
+        }
+        if event.type == .keyDown, event.keyCode == 48, !hasComposition, !event.isARepeat,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           pdf.canvasCopilotSuggestion != nil,
+           let focused = firstResponder as? NSView, !(focused is NSText),
+           focused === pdf.view || focused.isDescendant(of: pdf.view) {
+            pdf.activateCopilotSuggestion()
+            return
         }
         if event.type == .keyUp, event.keyCode == 49 { pdf.view.releaseHand() }
         if event.type == .keyDown, let key = event.charactersIgnoringModifiers,

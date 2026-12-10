@@ -147,6 +147,7 @@ final class WorkspaceDocument: NSDocument {
         shouldCascadeWindows = true
         pdf.saveFile = { [weak self] in self?.savePrimaryPDF(nil) }
         pdf.sourceURL = { [weak self] in (self?.document as? NSDocument)?.fileURL }
+        pdf.isAgentBusy = { [weak self] in self?.agent.busy ?? false }
         pdf.askAgent = { [weak self] prompt in
             guard let self else { return }
             self.pdf.inspectorVisible = true

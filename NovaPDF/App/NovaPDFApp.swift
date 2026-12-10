@@ -15,6 +15,7 @@ enum NovaPDFApp {
 @MainActor final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     private let recentFiles = RecentFilesMenu()
     private var settings: NSWindow?
+    private lazy var shortcutReference = ShortcutReferenceController()
     private let compatibilityReader = CompatibilityReader()
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate(ignoringOtherApps: true)
@@ -35,6 +36,8 @@ enum NovaPDFApp {
         }
         settings?.makeKeyAndOrderFront(nil)
     }
+    @objc func showShortcutReference(_ sender: Any?) { shortcutReference.show() }
+
     func installMenus() {
         let main = NSMenu()
         func menu(_ name: String) -> NSMenu {
@@ -109,6 +112,9 @@ enum NovaPDFApp {
         let window = menu("窗口")
         action(window, "最小化", "performMiniaturize:", "m")
         action(window, "缩放", "performZoom:")
+        let help = menu("帮助")
+        action(help, "快捷键列表", "showShortcutReference:", "/", target: self)
+        NSApp.helpMenu = help
         NSApp.windowsMenu = window
         NSApp.mainMenu = main
     }
