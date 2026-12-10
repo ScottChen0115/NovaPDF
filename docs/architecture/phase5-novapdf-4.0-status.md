@@ -76,6 +76,7 @@ CoreText 在原宽度和段落框内测量实际多行文字；用原字体大�
 | M1 | 1d6d964 → e14b663 | [116 项，零失败；Debug／Universal Release 零警告](https://github.com/ScottChen0115/NovaPDF/actions/runs/48517111720) |
 | M2 | efeeefb → 69d3fd5 | [138 项，零失败；Debug／Universal Release 零警告](https://github.com/ScottChen0115/NovaPDF/actions/runs/48519177722) |
 | M3 | f9baa14 → 57ccc2d | [164 项，零失败；Debug／Universal Release 零警告](https://github.com/ScottChen0115/NovaPDF/actions/runs/48521028763) |
+| M4 | 74edd55、a0b3ff4 → 64c7b0c | [204 项，0 失败；Debug、arm64+x86_64 Universal Release 两道零警告门禁通过](https://github.com/ScottChen0115/NovaPDF/actions/runs/48528971315) |
 
 **为何分别测三类开销：** 首窗只计窗口展示；全书开库检索另外包括指纹、数据库还原和真实搜索；滚动工作耗时不含等待下一次刷新，不能把它当屏幕实际帧率。设备、运行模式、系统缓存、目标显示刷新率会影响结果。
 
@@ -107,7 +108,11 @@ CoreText 在原宽度和段落框内测量实际多行文字；用原字体大�
 
 [第二次旧系统回归](https://github.com/ScottChen0115/NovaPDF/actions/runs/48526514003) 的原始诊断显示，视觉标题完整，旧 PDFKit 把「文／比」导出成字形相同的康熙部首「⽂／⽐」；问题不是文字被截去。普通查找现在针对这种单字符等价展开查询，直接在 PDFKit 原始字符串匹配，保持选区 UTF-16 坐标；正则模式有意保持精确码点。验收既检查解码后的完整标题，也实际走工具栏查找、定位第 3 页并核对高亮原文。查找引擎返回精确的原字符串范围；个别 PDFKit 版本的选区范围元数据还包含一个合成换行符，实际选区文字不含它。在第三方软件查看通过 PDFKit 复制的原始字符串时，旧系统仍可能返回兼容字符。
 
+**最终查找修正的实机复验**（[64c7b0c](https://github.com/ScottChen0115/NovaPDF/commit/64c7b0cbf6164e839efba00eb772da33c1752627)）：Xcode 27.2 零警告 Debug，**204/204 项通过、0 跳过**。1,500 页首窗／重开 0.150／0.151 秒；冷／热全书检索 4.390／0.373 秒（1,500／0 页重新解析、重开还原 1,500 页）；100 MiB + 3 字节 SHA-256 热读 34.56 毫秒。该轮原色／深色工作 p95 分别为 60 Hz 的 3.59／1.04 毫秒、120 Hz 的 1.08／0.94 毫秒；四种组合在该次实测均低于单帧预算，记录的错过时隙比例为 0%–0.56%，不能宣称每一轮都零错过时隙。下述对照使用同次交错测量，而非不同机器或刷新率拼接。
+
 这两个完整配对中未见用户可见的掉帧恶化；不能凭少量重复测量宣称统计等价，也不能把工作耗时等同显示延迟。另有一次交错尝试两版各缺一项屏幕回调，未纳入配对，不以缺测充当通过。自动化没有访问真实用户 PDF，也没有向真实外部 LLM 发请求，因此以上证明本机链路与受控模型协议，不代表某个在线供应商持续可用。
+
+**最终 macOS 15 CI 对照。** [64c7b0c 的原始作业](https://github.com/ScottChen0115/NovaPDF/actions/runs/48528971315/job/149091085796) 在 Xcode 16.4 跑完 **204/204，0 失败**，包括实际第三页中文查找和高亮。1,500 页首窗／重开 0.333／0.244 秒；真实全书检索冷 17.481／热 1.139 秒，热检索解析 0 页、还原 1,500 页；100 MiB + 3 字节指纹 67.82 毫秒。CI 的 60 Hz 原色／智能深色工作 p95 为 6.09／6.66 毫秒，错过时隙 19.73%／5.29%，高于表中 3.x 的单次 CI 样本；非配对共享 runner 不能将这项波动归因于版本或证明性能完全不变。本次 CI 没有物理 120 Hz 样本，不能取代上述真机配对。Debug 和 Universal Release 的日志门禁均无警告；测试托管时 Xcode 自身签名的 XCTest 框架有不剥离符号的提示，不是项目编译警告。
 
 关键新覆盖包括 StagedDiffTests、InlineEditRoutingTests、WorkspaceStoreTests、LayoutASTAndTableTests、ParagraphReflowTests、MultiDocAndSemanticDiffTests；另有保护区域、表格工具、项目快照与引用、主动提示、四个工作流、帮助面板和 1,500 页真实缓存回归。原 85 个测试用例保留。原批注坐标和批量操作测试改为先断言 PDF 未改，再实际采纳并检验原终态及撤销；大批量脱敏审批另有独立覆盖。包含真实刷新链路的测试需要未锁屏且有回调的显示器；无物理 120 Hz 样本不能标作通过 120 Hz 验证。
 
