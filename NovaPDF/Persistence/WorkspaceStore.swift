@@ -92,6 +92,7 @@ actor WorkspaceStore {
     private let url: URL?
     private var connection: WorkspaceConnection?
     private var blocked = Set<DocumentFingerprint>()
+    private var quarantined = Set<DocumentFingerprint>()
     private var epoch = UUID()
     private(set) var committedPageTransactions = 0
 
@@ -283,12 +284,16 @@ actor WorkspaceStore {
 
     /// Suppress in-flight writers before removing the old generation's cached text and chats.
     func quarantine(_ document: DocumentFingerprint) throws {
+        // Separate the completed purge from the write block so a failed
+        // delete/checkpoint isn't mistaken for a successful quarantine.
+        guard !quarantined.contains(document) else { return }
         blocked.insert(document)
         let db = try open()
         try withStatement("DELETE FROM documents WHERE doc_hash=?", db) {
             try bind(document.hash, 1, $0); try done($0)
         }
-        try exec("PRAGMA wal_checkpoint(TRUNCATE)", in: db)
+        try check(sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil), "quarantine checkpoint")
+        quarantined.insert(document)
     }
 
     func clearAllCache() throws {

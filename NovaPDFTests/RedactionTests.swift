@@ -127,6 +127,72 @@ final class RedactionTests: XCTestCase {
         XCTAssertEqual(agent.rows.last?.text, "Sanitized joint result")
     }
 
+    @MainActor func testLaterProtectionQuarantinesCurrentAndEarlierSavedGenerations() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let source = directory.appendingPathComponent("private.pdf"), database = directory.appendingPathComponent("cache.sqlite")
+        let first = "first-sensitive@example.invalid", second = "second-sensitive@example.invalid"
+        let pages = [first, second].map { RawLayoutFixture.textPage([(48, 610, 13, "Email: \($0)")]) }
+        try RawLayoutFixture.data(streams: pages).write(to: source)
+        let (document, lease) = try DocumentFileStore.open(source)
+        let pdf = PDFController(document: document, name: "private.pdf", undo: UndoManager(), lease: lease)
+        defer { pdf.closeSession() }
+        let store = WorkspaceStore(url: database)
+        pdf.session.workspaceStore = store
+
+        @MainActor func saveGeneration(named name: String) throws -> DocumentFingerprint {
+            let url = directory.appendingPathComponent(name)
+            try XCTUnwrap(pdf.document.dataRepresentation()).write(to: url)
+            let snapshot = try SnapshotLease(copying: url)
+            pdf.session.rotateSnapshot(snapshot)
+            return try DocumentFingerprint.file(snapshot.url)
+        }
+
+        let firstReport = try await PrivacyPlaybook.scanAndStage(in: pdf, pages: 1...1)
+        XCTAssertEqual(firstReport.proposedCount, 1)
+        try pdf.stagedDiff.acceptCurrent(in: pdf)
+        XCTAssertTrue(pdf.session.sensitiveEdits)
+
+        let older = try saveGeneration(named: "older.pdf")
+        _ = try await pdf.retrieve("Email", pages: [2], top: 2)
+        let cachedOlder = try await store.page(2, document: older, revision: 0)
+        XCTAssertTrue(cachedOlder?.contains { $0.text.contains(second) } == true)
+
+        try pdf.organize("rotate_cw", numbers: [1])
+        let latest = try saveGeneration(named: "latest.pdf")
+        XCTAssertNotEqual(older, latest)
+        _ = try await pdf.retrieve("Email", pages: [2], top: 2)
+        let cachedLatest = try await store.page(2, document: latest, revision: 0)
+        XCTAssertTrue(cachedLatest?.contains { $0.text.contains(second) } == true)
+
+        let secondReport = try await PrivacyPlaybook.scanAndStage(in: pdf, pages: 2...2)
+        XCTAssertEqual(secondReport.proposedCount, 1)
+        try pdf.stagedDiff.acceptCurrent(in: pdf)
+
+        // A separate reader doesn't share the writer's in-memory denylist.
+        let reopened = WorkspaceStore(url: database)
+        var oldPage = try await reopened.page(2, document: older, revision: 0)
+        var newPage = try await reopened.page(2, document: latest, revision: 0)
+        for _ in 0..<300 where oldPage != nil || newPage != nil {
+            try await Task.sleep(for: .milliseconds(10))
+            oldPage = try await reopened.page(2, document: older, revision: 0)
+            newPage = try await reopened.page(2, document: latest, revision: 0)
+        }
+        XCTAssertNil(oldPage)
+        XCTAssertNil(newPage)
+
+        // A queued writer holding the old SQLite epoch cannot resurrect either copy.
+        let generation = await store.generation()
+        for fingerprint in [older, latest] {
+            try await store.register(fingerprint, name: "stale", pageCount: 2, generation: generation)
+            try await store.storePage(try XCTUnwrap(cachedLatest), document: fingerprint, page: 2,
+                                      revision: 0, generation: generation)
+            let reinserted = try await reopened.page(2, document: fingerprint, revision: 0)
+            XCTAssertNil(reinserted)
+        }
+    }
+
     @MainActor private func waitForRedactionTest(_ predicate: () -> Bool) async throws {
         for _ in 0..<300 where !predicate() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(predicate(), "Timed out waiting for chat state.")

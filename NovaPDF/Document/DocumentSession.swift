@@ -39,7 +39,10 @@ enum DocumentDelta {
     @ObservationIgnored var workspaceStore = WorkspaceStore.shared
     @ObservationIgnored private var fingerprintTask: Task<DocumentFingerprint?, Never>?
     @ObservationIgnored private var baselinePrivacyTask: Task<Bool, Never>?
-    @ObservationIgnored private var priorFingerprints = [Task<DocumentFingerprint?, Never>]()
+    // Every saved generation can be indexed, even after an earlier redaction.
+    // Drain this ledger whenever protection expands, including versions since
+    // the last mark that are no longer the active lease.
+    @ObservationIgnored private var fingerprintsToQuarantine = [Task<DocumentFingerprint?, Never>]()
     @ObservationIgnored private var previousFingerprintTask: Task<DocumentFingerprint?, Never>?
     @ObservationIgnored private var carriedPages = [Int: Int]()
     /// Once any redaction has been created, prior history can contain its old wording.
@@ -53,7 +56,9 @@ enum DocumentDelta {
             baselinePrivacyTask = nil
             return
         }
-        fingerprintTask = Task.detached(priority: .utility) { try? DocumentFingerprint.file(lease.url) }
+        let fingerprint = Task.detached(priority: .utility) { try? DocumentFingerprint.file(lease.url) }
+        fingerprintTask = fingerprint
+        fingerprintsToQuarantine.append(fingerprint)
         baselinePrivacyTask = nil
     }
 
@@ -140,13 +145,12 @@ enum DocumentDelta {
             if rects.contains(where: { !record.lastProtectedRects.contains($0) }) { newlyProtected = true }
             record.lastProtectedRects = rects
         }
-        if !sensitiveEdits, newlyProtected {
+        if newlyProtected {
             sensitiveEdits = true
             // In-memory revision checks already invalidate the live page; purge older
             // persisted text and display history from before the redaction existed.
-            var snapshots = priorFingerprints
-            if let fingerprintTask { snapshots.append(fingerprintTask) }
-            priorFingerprints.removeAll()
+            let snapshots = fingerprintsToQuarantine
+            fingerprintsToQuarantine.removeAll()
             if !snapshots.isEmpty {
                 Task { [workspaceStore, snapshots] in
                     var quarantined = Set<DocumentFingerprint>()
@@ -167,7 +171,6 @@ enum DocumentDelta {
 
     func rotateSnapshot(_ snapshot: SnapshotLease) {
         previousFingerprintTask = sensitiveEdits ? nil : fingerprintTask
-        if let previousFingerprintTask { priorFingerprints.append(previousFingerprintTask) }
         carriedPages.removeAll(keepingCapacity: true)
         if previousFingerprintTask != nil {
             for index in 0..<document.pageCount {
