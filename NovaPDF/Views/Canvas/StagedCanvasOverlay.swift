@@ -7,7 +7,10 @@ extension ReadingView {
     func drawStagedSuggestions(_ owner: PDFController) {
         let store = owner.stagedDiff
         guard !store.hunks.isEmpty, document === owner.document,
-              NSGraphicsContext.current?.isDrawingToScreen == true else { return }
+              NSGraphicsContext.current != nil, NSPrintOperation.current == nil else { return }
+        // AppKit may paint layer-backed views into an offscreen context even
+        // for a visible window. Only printing is excluded; native PDF export
+        // reads the page itself and cannot see this view-only adornment.
         let activeID = store.activeHunk?.id
         let visible = Dictionary(uniqueKeysWithValues: visiblePages.compactMap { page -> (Int, PDFPage)? in
             let index = owner.document.index(for: page)

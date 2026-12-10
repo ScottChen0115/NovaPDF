@@ -101,7 +101,13 @@ enum PageLayoutAnalyzer {
     static func vectorLines(_ page: PDFPage, marginsOnly: Bool = false) throws -> [LayoutLine] {
         let geometry = try PageGeometryEngine(page)
         let covers = protection(on: page)
-        let characters = (marginsOnly ? "" : (page.string ?? "")) as NSString
+        var glyphBoxes: [CGRect]?
+        func glyphs() throws -> [CGRect] {
+            if let glyphBoxes { return glyphBoxes }
+            let result = try physicalGlyphBoxes(page, geometry: geometry)
+            glyphBoxes = result
+            return result
+        }
         let regions = marginsOnly
             ? [CGRect(x: 0, y: 0, width: 1, height: 0.07), CGRect(x: 0, y: 0.93, width: 1, height: 0.07)]
                 .map { $0.applying(geometry.visualToPage).standardized.intersection(geometry.crop) }
@@ -128,7 +134,15 @@ enum PageLayoutAnalyzer {
             if marginsOnly {
                 lines.append(.init(text: fallback, bounds: box, fontSize: font?.pointSize, bold: bold))
             } else {
-                let fragments = splitSelection(selection, page: page, geometry: geometry, raw: characters, overall: box)
+                let fragments: [LayoutLine]
+                if box.width > 0.16 {
+                    let row = try glyphs().filter { item in
+                        abs(item.midY - box.midY) <= max(0.007, box.height * 0.55) &&
+                        item.midX >= box.minX - 0.001 && item.midX <= box.maxX + 0.001
+                    }
+                    fragments = geometricFragments(row, page: page, geometry: geometry,
+                                                   typicalHeight: box.height, covers: covers)
+                } else { fragments = [] }
                 if fragments.count > 1 {
                     lines += fragments.map { .init(text: $0.text, bounds: $0.bounds, fontSize: font?.pointSize, bold: bold) }
                 } else {
@@ -151,6 +165,24 @@ enum PageLayoutAnalyzer {
                 guard let box = visible(cover.rect, geometry: geometry),
                       !lines.contains(where: { $0.text == "[已脱敏]" && $0.bounds.intersects(box) }) else { continue }
                 lines.append(.init(text: "[已脱敏]", bounds: box))
+            }
+        }
+        // PDFKit may collapse several text runs into a single visual line or
+        // return fragment ranges in extraction order. A geometry-only second
+        // pass recovers the missing cell tracks without changing ordinary text.
+        if !marginsOnly, covers.isEmpty, lines.count >= 2 {
+            let height = median(lines.map { $0.bounds.height }, fallback: 0.018)
+            let recognized = tables(in: lines, typicalHeight: height).map(\.bounds)
+            if recognized.isEmpty, lines.contains(where: { $0.bounds.width > 0.22 }) {
+                let recovered = geometricRows(try glyphs(), typicalHeight: height).flatMap {
+                    geometricFragments($0, page: page, geometry: geometry, typicalHeight: height, covers: covers)
+                }
+                let candidates = tables(in: recovered, typicalHeight: height)
+                for table in candidates {
+                    let footprint = table.bounds.insetBy(dx: -0.005, dy: -0.004)
+                    lines.removeAll { footprint.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
+                    lines += table.lines
+                }
             }
         }
         return Array(Set(lines.map(LineValue.init)).map(\.line)).sorted(by: lineOrder)
@@ -253,42 +285,69 @@ enum PageLayoutAnalyzer {
         return a.text < b.text
     }
 
-    private static func splitSelection(_ line: PDFSelection, page: PDFPage, geometry: PageGeometryEngine,
-                                       raw: NSString, overall: CGRect) -> [(text: String, bounds: CGRect)] {
-        guard overall.width > 0.16 else { return [] }
-        let count = line.numberOfTextRanges(on: page)
-        guard count > 0 else { return [] }
-        let threshold = max(0.028, overall.height * 1.40)
-        var fragments = [(String, CGRect)]()
-        for rangeIndex in 0..<count {
-            let range = line.range(at: rangeIndex, on: page)
-            guard range.location != NSNotFound, range.location >= 0, range.length <= 2_500,
-                  NSMaxRange(range) <= raw.length, NSMaxRange(range) <= page.numberOfCharacters else { return [] }
-            var left = range.lowerBound
-            var previous: CGRect?
-            var box = CGRect.null
-            func append(to right: Int) {
-                guard right > left, !box.isNull else { return }
-                let text = raw.substring(with: NSRange(location: left, length: right - left))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { fragments.append((text, box)) }
-            }
-            for index in range.lowerBound..<range.upperBound {
-                let ch = raw.character(at: index)
-                // Ignore spaces and common newline characters when measuring the visual gap.
-                if ch == 9 || ch == 10 || ch == 13 || ch == 32 { continue }
-                guard let current = visible(page.characterBounds(at: index), geometry: geometry) else { continue }
-                if let previous, current.minX - previous.maxX > threshold {
-                    append(to: index)
-                    left = index
-                    box = .null
-                }
-                box = box.union(current)
-                previous = current
-            }
-            append(to: range.upperBound)
+    /// PDFKit indexes glyph geometry differently from its synthesized string,
+    /// notably around line breaks and synthetic spaces. Never slice a PDF
+    /// page's string using a character bounds index. Use geometry first, then
+    /// ask PDFKit for text only in the recovered, safe physical band.
+    private static func physicalGlyphBoxes(_ page: PDFPage, geometry: PageGeometryEngine) throws -> [CGRect] {
+        let count = page.numberOfCharacters
+        guard count > 0, count <= 32_000 else { return [] }
+        var boxes = [CGRect]()
+        for index in 0..<count {
+            if index.isMultiple(of: 64) { try Task.checkCancellation() }
+            let native = page.characterBounds(at: index).standardized
+            guard geometry.crop.contains(native), let box = visible(native, geometry: geometry) else { continue }
+            let width = box.width * geometry.displayedSize.width
+            let height = box.height * geometry.displayedSize.height
+            // PDFKit also exposes long synthetic blank rectangles between
+            // separate columns. Treat them as gaps, not as glyphs to bridge.
+            guard width <= max(24, height * 2.55) else { continue }
+            boxes.append(box)
         }
-        return fragments
+        return boxes
+    }
+
+    private static func geometricRows(_ boxes: [CGRect], typicalHeight: CGFloat) -> [[CGRect]] {
+        let sorted = boxes.sorted { a, b in a.midY == b.midY ? a.minX < b.minX : a.midY < b.midY }
+        let tolerance = max(0.0035, typicalHeight * 0.50)
+        var rows = [[CGRect]]()
+        for box in sorted {
+            if let last = rows.last, let first = last.first, abs(box.midY - first.midY) <= tolerance {
+                rows[rows.count - 1].append(box)
+            } else { rows.append([box]) }
+        }
+        return rows
+    }
+
+    private static func geometricFragments(_ glyphs: [CGRect], page: PDFPage, geometry: PageGeometryEngine,
+                                           typicalHeight: CGFloat, covers: [(rect: CGRect, redaction: Bool)]) -> [LayoutLine] {
+        let glyphs = glyphs.sorted { $0.minX == $1.minX ? $0.midY < $1.midY : $0.minX < $1.minX }
+        let cellGap = max(0.021, typicalHeight * 1.22)
+        var groups = [CGRect]()
+        var current = CGRect.null
+        for box in glyphs {
+            if !current.isNull && box.minX - current.maxX > cellGap {
+                groups.append(current)
+                current = .null
+            }
+            current = current.union(box)
+        }
+        if !current.isNull { groups.append(current) }
+        return groups.compactMap { box in
+            let native = box.applying(geometry.visualToPage).standardized
+            let query = native.insetBy(dx: -0.55, dy: -0.40).intersection(geometry.crop)
+            guard !query.isEmpty, !covers.contains(where: { $0.rect.intersects(query) }),
+                  let selection = page.selection(for: query) else { return nil }
+            let selectionBounds = selection.bounds(for: page).standardized
+            // Rectangle selection may snap to neighbors. Never accept a snapped
+            // selection that extends outside the recovered cell or crop.
+            guard geometry.crop.contains(selectionBounds),
+                  query.insetBy(dx: -1.5, dy: -2).contains(selectionBounds),
+                  !covers.contains(where: { $0.rect.intersects(selectionBounds) }),
+                  let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty, !text.contains("\n"), !text.contains("\r") else { return nil }
+            return LayoutLine(text: text, bounds: box)
+        }
     }
 
     private static func classify(_ line: LayoutLine, typicalSize: CGFloat, typicalHeight: CGFloat) -> LayoutBlockKind {

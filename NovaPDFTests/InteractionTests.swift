@@ -45,6 +45,17 @@ final class InteractionTests: XCTestCase {
         }
         await editor.generate(agent: mock, config: config)
         XCTAssertEqual(pdf.stagedDiff.hunks.count, 1)
+        // Save only this generated fixture's window, never the display or a real user file.
+        let surface = try XCTUnwrap(win.contentView)
+        surface.layoutSubtreeIfNeeded()
+        win.display()
+        let bitmap = try XCTUnwrap(surface.bitmapImageRepForCachingDisplay(in: surface.bounds))
+        surface.cacheDisplay(in: surface.bounds, to: bitmap)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let evidence = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        evidence.name = "Synthetic window – staged rewrite before approval"
+        evidence.lifetime = .keepAlways
+        add(evidence)
         let page = try pdf.page(1)
         XCTAssertFalse(page.annotations.contains { $0.contents == "Reviewed clause" })
         win.makeFirstResponder(pdf.view)

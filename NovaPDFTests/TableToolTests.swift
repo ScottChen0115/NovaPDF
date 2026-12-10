@@ -106,7 +106,19 @@ final class TableToolTests: XCTestCase {
         let executor = PDFToolExecutor(pdf: pdf, confirm: { _ in false })
         let input = call(#"{"page_range":"1","format":"markdown"}"#)
         let before = try await executor.execute(input)
-        XCTAssertTrue(before.content.contains("Alpha, Inc."))
+        if !before.content.contains("Alpha, Inc.") {
+            let page = try pdf.page(1)
+            let native = page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine() ?? []
+            let original = native.map { line in
+                "\(line.string ?? "?") @ \(line.bounds(for: page)); ranges=\((0..<line.numberOfTextRanges(on: page)).map { line.range(at: $0, on: page) })"
+            }.joined(separator: "\n")
+            let analyzed = try PageLayoutAnalyzer.vectorLines(page).map {
+                "\($0.text) @ \($0.bounds)"
+            }.joined(separator: "\n")
+            let layout = try await pdf.pageLayout(1)
+            let blocks = layout.blocks.map { "\($0.kind.rawValue): \($0.text)" }.joined(separator: "\n")
+            XCTFail("Expected extracted fixture text.\nTool: \(before.content)\nPDFKit lines:\n\(original)\nDirect vector lines:\n\(analyzed)\nTool source layout:\n\(blocks)")
+        }
         _ = try pdf.markRedactions(matching: "Alpha, Inc.")
         let after = try await executor.execute(input)
         XCTAssertFalse(after.content.contains("Alpha, Inc."))
