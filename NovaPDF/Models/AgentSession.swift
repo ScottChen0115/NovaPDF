@@ -419,9 +419,10 @@ struct MessageRow: Identifiable {
             let generation = await store.generation()
             _ = await previous?.value
             guard let self else { return }
-            func maySave() -> Bool {
-                !Task.isCancelled && self.protectionGeneration == protection && !session.sensitiveEdits
-                    && !self.deletedChats.contains(chat.id)
+            @MainActor func maySave() -> Bool {
+                guard !Task.isCancelled, self.protectionGeneration == protection,
+                      !session.sensitiveEdits, !self.deletedChats.contains(chat.id) else { return false }
+                return true
             }
             guard maySave(), let fingerprint = await session.chatDocument(), maySave() else { return }
             do {
