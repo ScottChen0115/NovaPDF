@@ -87,7 +87,7 @@ CoreText 在原宽度和段落框内测量实际多行文字；用原字体大�
 | 独立分配对照 | 相同合成文件、优化编译、交错进行 5 次热读：1 MiB FileHandle 分配中位 38.78 毫秒；1 MiB 复用 33.60 毫秒；4 MiB 复用 33.90 毫秒。按摘要逐次检查，选择较小缓冲。 |
 | 原生刷新基线 | 3.x 物理 Mac：60 Hz 两模式工作 p95 0.95–2.17 毫秒、120 Hz 0.95–0.97 毫秒。3.x CI 60 Hz 原色／智能深色工作 p95 5.39／6.08 毫秒，错过时隙 17.51%／2.72%；CI 不是物理 120 Hz 面板。 |
 
-关键新覆盖包括 StagedDiffTests、InlineEditRoutingTests、WorkspaceStoreTests、LayoutASTAndTableTests、ParagraphReflowTests、MultiDocAndSemanticDiffTests；另有保护区域、表格工具、项目快照与引用、主动提示、四个工作流、帮助面板和 1,500 页真实缓存回归。原 85 项断言保留。包含真实刷新链路的测试需要未锁屏且有回调的显示器；无物理 120 Hz 样本不能标作通过 120 Hz 验证。
+关键新覆盖包括 StagedDiffTests、InlineEditRoutingTests、WorkspaceStoreTests、LayoutASTAndTableTests、ParagraphReflowTests、MultiDocAndSemanticDiffTests；另有保护区域、表格工具、项目快照与引用、主动提示、四个工作流、帮助面板和 1,500 页真实缓存回归。原 85 个测试用例保留。原批注坐标和批量操作测试改为先断言 PDF 未改，再实际采纳并检验原终态及撤销；大批量脱敏审批另有独立覆盖。包含真实刷新链路的测试需要未锁屏且有回调的显示器；无物理 120 Hz 样本不能标作通过 120 Hz 验证。
 
 在单独的工作区从仓库根目录运行（Xcode 16.4 的 macOS 15 CI 与新版 Xcode 的同名 scheme）：
 

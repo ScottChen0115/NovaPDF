@@ -110,6 +110,42 @@ final class PrivacyPlaybookTests: XCTestCase {
         XCTAssertEqual(try pdf.page(1).annotations.filter(\.isRedaction).count, 1)
     }
 
+    @MainActor func testMarkedVectorPageOnlyFeedsUntouchedFragmentsAndSkipsCoveredFreeText() async throws {
+        let hidden = "protected-native@example.invalid"
+        let visible = "visible-neighbor@example.invalid"
+        let hiddenAnnotation = "covered-annotation@example.invalid"
+        let pdf = try controller([(55, 650, 13, "Email: \(hidden)"),
+                                  (55, 550, 13, "Email: \(visible)")])
+        defer { pdf.closeSession() }
+        _ = try pdf.markRedactions(matching: hidden)
+        let page = try pdf.page(1)
+        let existing = try XCTUnwrap(page.annotations.first { $0.isRedaction })
+        let note = PDFAnnotation(bounds: existing.bounds.insetBy(dx: 1, dy: 1), forType: .freeText, withProperties: nil)
+        note.contents = hiddenAnnotation
+        page.addAnnotation(note)
+
+        let crop = try PageGeometryEngine(page).crop
+        let covered = [existing.bounds.insetBy(dx: -1.5, dy: -1.5)]
+        // This is the actual detector input on a protected vector page. It
+        // must exclude the covered underlying text before rule/filter logic.
+        let fragments = try PrivacyPageScanner.eligibleVectorFragments(on: page, crop: crop, covered: covered)
+        XCTAssertTrue(fragments.contains { $0.text.contains(visible) })
+        XCTAssertFalse(fragments.contains { $0.text.contains(hidden) || $0.text.contains(hiddenAnnotation) })
+        XCTAssertTrue(page.string?.contains(hidden) == true)
+
+        let capture = CapturedHints()
+        let report = try await PrivacyPlaybook.scanAndStage(in: pdf, reviewer: { hints in
+            await capture.store(hints)
+            return [:]
+        })
+        let hints = await capture.hints
+        XCTAssertEqual(hints.map(\.kind), [.email])
+        XCTAssertEqual(report.proposedCount, 1)
+        let hunk = try XCTUnwrap(pdf.stagedDiff.hunks.first)
+        XCTAssertLessThan(hunk.anchorRect.maxY, existing.bounds.minY)
+        XCTAssertTrue(hunk.rationale?.contains("未遮蔽") == true)
+    }
+
     @MainActor func testOptionalReviewerReceivesOnlyOpaqueMetadataAndCannotAddCandidates() async throws {
         let pdf = try controller([(55, 635, 13, "Email: no-provider-copy@example.invalid")])
         defer { pdf.closeSession() }

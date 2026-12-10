@@ -70,7 +70,7 @@ The project reports cover [the editing workbench and redaction](docs/architectur
 - The assistant can retrieve passages locally using keyword and semantic search. Click a page citation in a response to find the source on the canvas. Export the conversation as Markdown.
 - With an image-capable model enabled, the assistant can request a full page or a cropped region. NovaPDF shows the destination and asks for confirmation before sending each image.
 - Choose **Edit → Batch OCR** to recognize the current page, a page range, or scanned pages across the document. Recognition runs locally, can be canceled, and adds an undoable text layer.
-- The assistant can edit outlines, crop a range of pages, and preview text matches for redaction. Batch cropping and redaction marks require approval. Export the redacted copy manually from the canvas.
+- The assistant proposes outline, annotation, crop, and redaction changes. Review them on the canvas before accepting. Exporting a truly redacted copy is a separate manual action.
 
 See the implementation and verification details in the [Phase 4 report](docs/architecture/phase4-status.md).
 

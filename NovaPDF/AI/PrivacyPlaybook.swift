@@ -45,6 +45,7 @@ struct PrivacyPageFinding: Sendable {
     // PDFKit snapshot can change its native origin, so do not transmit native boxes.
     let bounds: [CGRect]
     let isOCRLine: Bool
+    let isProtectedFragment: Bool
 }
 
 struct PrivacyPageScan: Sendable {
@@ -205,74 +206,152 @@ struct LocalPrivacyDetector {
 }
 
 enum PrivacyPageScanner {
+    struct SafeFragment {
+        let text: String
+        let bounds: CGRect
+    }
+
+    /// Partition the visible crop around existing marks before requesting
+    /// text. PDFKit may expand a selection; validate its real line bounds
+    /// before touching even the line string. No whole-page string is read.
+    static func eligibleVectorFragments(on page: PDFPage, crop: CGRect,
+                                        covered: [CGRect]) throws -> [SafeFragment] {
+        var regions = [crop]
+        for mark in covered {
+            try Task.checkCancellation()
+            regions = regions.flatMap { rect -> [CGRect] in
+                let clip = rect.intersection(mark)
+                guard !clip.isNull, !clip.isEmpty else { return [rect] }
+                let strips = [
+                    CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: clip.minY - rect.minY),
+                    CGRect(x: rect.minX, y: clip.maxY, width: rect.width, height: rect.maxY - clip.maxY),
+                    CGRect(x: rect.minX, y: clip.minY, width: clip.minX - rect.minX, height: clip.height),
+                    CGRect(x: clip.maxX, y: clip.minY, width: rect.maxX - clip.maxX, height: clip.height),
+                ]
+                return strips.filter { $0.width >= 0.5 && $0.height >= 0.5 }
+            }
+            // Too much fragmentation for reliable line selection. The caller
+            // falls back to a raster with every protection zone burned in.
+            if regions.count > 128 { return [] }
+        }
+        var result = [SafeFragment]()
+        for region in regions {
+            try Task.checkCancellation()
+            for line in page.selection(for: region)?.selectionsByLine() ?? [] {
+                try Task.checkCancellation()
+                let rect = line.bounds(for: page).standardized
+                guard !rect.isNull, !rect.isEmpty, crop.contains(rect),
+                      region.insetBy(dx: -0.01, dy: -0.01).contains(rect),
+                      !covered.contains(where: { $0.intersects(rect) }),
+                      let text = line.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { continue }
+                guard !result.contains(where: { $0.bounds == rect && $0.text == text }) else { continue }
+                result.append(.init(text: text, bounds: rect))
+            }
+        }
+        return result
+    }
+
+    /// Existing sanitized rendering burns redaction overlays in black; a
+    /// separate pass for this scanner also makes editor masks opaque for OCR.
+    private static func protectedBitmap(_ page: PDFPage, geometry: PageGeometryEngine, covered: [CGRect]) throws -> CGImage {
+        let sanitized = try PageRendering.sanitizedImage(page, scale: 3)
+        guard !covered.isEmpty else { return sanitized }
+        let ctx = try PageRendering.context(width: sanitized.width, height: sanitized.height)
+        ctx.draw(sanitized, in: CGRect(x: 0, y: 0, width: CGFloat(sanitized.width), height: CGFloat(sanitized.height)))
+        ctx.scaleBy(x: CGFloat(sanitized.width) / geometry.displayedSize.width,
+                    y: CGFloat(sanitized.height) / geometry.displayedSize.height)
+        ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+        for rect in covered { ctx.fill(rect.applying(geometry.toDisplay).standardized) }
+        guard let image = ctx.makeImage() else { throw WorkspaceError("无法读取遮蔽后的 OCR 页面。") }
+        return image
+    }
+
     static func scan(_ page: PDFPage, detector: LocalPrivacyDetector, maximum: Int) throws -> PrivacyPageScan {
         try Task.checkCancellation()
         let geometry = try PageGeometryEngine(page)
         let covered = page.annotations.filter { $0.isRedaction || $0.novaRole == "mask" }
-            .map { $0.bounds.insetBy(dx: -1.5, dy: -1.5) }
+            .map { $0.bounds.standardized.insetBy(dx: -1.5, dy: -1.5) }
         var result = [PrivacyPageFinding]()
         var more = false
         var unreadable = false
 
-        func record(_ candidate: PrivacyLocalMatch, boxes: [CGRect], isOCR: Bool) {
-            // Fail closed: an entire candidate is withheld if any part meets a
-            // preexisting marker or its geometry is ambiguous or clipped.
-            guard !boxes.isEmpty, boxes.allSatisfy({ rect in
-                !rect.isEmpty && !rect.isNull && geometry.crop.contains(rect) && !covered.contains { $0.intersects(rect) }
-            }) else { return }
+        func isVisible(_ rect: CGRect) -> Bool {
+            !rect.isEmpty && !rect.isNull && geometry.crop.contains(rect) && !covered.contains { $0.intersects(rect) }
+        }
+
+        func record(_ candidate: PrivacyLocalMatch, boxes: [CGRect], isOCR: Bool, protectedFragment: Bool = false) {
+            guard !boxes.isEmpty, boxes.allSatisfy(isVisible) else { return }
             let rects = boxes.map { $0.applying(geometry.pageToVisual).standardized }
             if result.count >= maximum { more = true; return }
             result.append(.init(hint: .init(id: UUID(), kind: candidate.kind, context: candidate.context),
-                                bounds: rects, isOCRLine: isOCR))
+                                bounds: rects, isOCRLine: isOCR, isProtectedFragment: protectedFragment))
         }
 
-        func scanAnnotation(_ annotation: PDFAnnotation) {
-            guard let text = annotation.contents, !text.isEmpty else { return }
-            let matches = detector.candidates(in: text, limit: maximum + 1)
-            for match in matches { record(match, boxes: [annotation.bounds.standardized], isOCR: false) }
-        }
-
-        let text = page.string ?? ""
-        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let raw = text as NSString
-            let limit = max(64, maximum * 3 + 1)
-            let matches = detector.candidates(in: text, limit: limit)
-            if matches.count >= limit { more = true }
-            for match in matches {
-                try Task.checkCancellation()
-                guard let selection = page.selection(for: match.range),
-                      let selected = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      selected.range(of: raw.substring(with: match.range), options: [.caseInsensitive]) != nil else {
-                    unreadable = true; continue
-                }
-                let boxes = selection.selectionsByLine().map { $0.bounds(for: page).standardized }
-                if boxes.isEmpty { unreadable = true }
-                record(match, boxes: boxes, isOCR: false)
-            }
-        } else {
-            // Your pending redactions are already opaque pixels before Vision
-            // sees a scanned page. Its recognized words never leave this routine.
+        func scanOCR() throws {
             do {
-                let image = try PageRendering.sanitizedImage(page, scale: 3)
+                // All marks are opaque pixels before Vision sees the page.
+                // Recognized text remains in this scanner.
+                let image = try protectedBitmap(page, geometry: geometry, covered: covered)
                 let (box, transform) = try PageRendering.geometry(page)
                 let lines = try PageRendering.recognizeBitmap(image, box: box, transform: transform)
                 if lines.isEmpty { unreadable = true }
                 for line in lines {
                     try Task.checkCancellation()
+                    let rect = line.bounds.standardized
+                    guard isVisible(rect) else { continue }
                     for match in detector.candidates(in: line.text, limit: maximum + 1) {
-                        // OCR line geometry is conservative when the substring is
-                        // not precisely addressable. The review pane makes it visible.
-                        record(match, boxes: [line.bounds.standardized], isOCR: true)
+                        record(match, boxes: [rect], isOCR: true)
                     }
                 }
             } catch is CancellationError { throw CancellationError() }
             catch { unreadable = true }
         }
 
+        if !covered.isEmpty {
+            if !covered.contains(where: { $0.contains(geometry.crop) }) {
+                let fragments = try eligibleVectorFragments(on: page, crop: geometry.crop, covered: covered)
+                if fragments.isEmpty { try scanOCR() }
+                for fragment in fragments {
+                    // A fragment has known safe line geometry but not an
+                    // exact page-string offset. Keep scan and proposal in the
+                    // authorized fragment instead of reconstructing page text.
+                    for match in detector.candidates(in: fragment.text, limit: maximum + 1) {
+                        record(match, boxes: [fragment.bounds], isOCR: false, protectedFragment: true)
+                    }
+                }
+            }
+        } else {
+            let text = page.string ?? ""
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try scanOCR()
+            } else {
+                let raw = text as NSString
+                let limit = max(64, maximum * 3 + 1)
+                let matches = detector.candidates(in: text, limit: limit)
+                if matches.count >= limit { more = true }
+                for match in matches {
+                    try Task.checkCancellation()
+                    guard let selection = page.selection(for: match.range),
+                          let selected = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          selected.range(of: raw.substring(with: match.range), options: [.caseInsensitive]) != nil else {
+                        unreadable = true; continue
+                    }
+                    let boxes = selection.selectionsByLine().map { $0.bounds(for: page).standardized }
+                    if boxes.isEmpty { unreadable = true }
+                    record(match, boxes: boxes, isOCR: false)
+                }
+            }
+        }
+
         for annotation in page.annotations where annotation.type == "FreeText" && !annotation.isPageDecoration
                                                 && !annotation.isRedaction && annotation.novaRole != "mask" {
             try Task.checkCancellation()
-            scanAnnotation(annotation)
+            let rect = annotation.bounds.standardized
+            // Geometry check intentionally comes before reading contents.
+            guard isVisible(rect), let text = annotation.contents, !text.isEmpty else { continue }
+            for match in detector.candidates(in: text, limit: maximum + 1) {
+                record(match, boxes: [rect], isOCR: false)
+            }
         }
         return PrivacyPageScan(findings: result, limitReached: more, unreadable: unreadable)
     }
@@ -415,6 +494,7 @@ enum PrivacyPlaybook {
             let hint = item.finding.hint
             var rationale = "本机检测：\(hint.kind.title)"
             if item.finding.isOCRLine { rationale += "（OCR，建议框覆盖整行）" }
+            if item.finding.isProtectedFragment { rationale += "（建议框覆盖未遮蔽的行片段）" }
             if verdicts[hint.id] == .uncertain { rationale += " · 需人工重点核对" }
             let hunk = ProposedHunk(id: hint.id, pageNumber: item.number,
                                     anchorRect: rects.reduce(.null) { $0.union($1) }, rationale: rationale,
