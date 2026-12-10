@@ -99,14 +99,22 @@ struct LocalPrivacyDetector {
         let joined = text as NSString
         let full = NSRange(location: 0, length: joined.length)
         var found = [PrivacyLocalMatch]()
+        var ibanFields = [NSRange]()
         for rule in rules {
             if Task.isCancelled { return [] }
             rule.expression.enumerateMatches(in: text, range: full) { result, _, stop in
                 guard let result else { return }
                 if found.count >= limit || Task.isCancelled { stop.pointee = true; return }
                 let span = result.range(at: rule.capture)
-                guard span.location != NSNotFound, span.length > 0,
-                      !found.contains(where: { NSIntersectionRange($0.range, span).length > 0 }) else { return }
+                guard span.location != NSNotFound, span.length > 0 else { return }
+                // Country + exact country-specific length identifies an IBAN
+                // field even before checksum validation. A wrong check digit
+                // must not turn its grouped numeric substrings into unrelated
+                // telephone numbers or payment cards.
+                if rule.kind == .iban { ibanFields.append(span) }
+                if [.hkPhone, .mainlandMobile, .cardNumber].contains(rule.kind),
+                   ibanFields.contains(where: { NSIntersectionRange($0, span).length > 0 }) { return }
+                guard !found.contains(where: { NSIntersectionRange($0.range, span).length > 0 }) else { return }
                 let value = joined.substring(with: span)
                 let prefixStart = max(0, span.location - 32)
                 let prefix = joined.substring(with: NSRange(location: prefixStart, length: span.location - prefixStart))
@@ -136,7 +144,9 @@ struct LocalPrivacyDetector {
         switch kind {
         case .email: return !raw.contains("..")
         case .hkPhone:
-            return raw.hasPrefix("+") || compact.count > 8 || raw.contains(" ") || raw.contains("-") || context == .contactField
+            let explicitCountry = raw.hasPrefix("+") || compact.count > 8
+            if context == .paymentField && !explicitCountry { return false }
+            return explicitCountry || raw.contains(" ") || raw.contains("-") || context == .contactField
         case .mainlandMobile:
             // The conventional mainland 11-digit mobile shape is distinct
             // enough to present for review, but never automatically accept.

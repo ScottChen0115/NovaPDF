@@ -50,6 +50,15 @@ final class PrivacyPlaybookTests: XCTestCase {
         XCTAssertTrue(try LocalPrivacyDetector().candidates(in: clear).isEmpty)
     }
 
+    func testMalformedIBANCannotBecomeAGroupedTelephoneButKeepsIndependentPhone() throws {
+        let detector = try LocalPrivacyDetector()
+        XCTAssertTrue(detector.candidates(in: "GB81 WEST 1234 5698 7654 32").isEmpty)
+        let text = "GB81 WEST 1234 5698 7654 32 · Call +852 9123 4567"
+        let result = detector.candidates(in: text)
+        XCTAssertEqual(result.map(\.kind), [.hkPhone])
+        XCTAssertEqual(result.map { (text as NSString).substring(with: $0.range) }, ["+852 9123 4567"])
+    }
+
     func testBoundedDetectorDoesNotCollectMoreThanRequestedLimit() throws {
         let text = (0..<40).map { "fixture\($0)@example.invalid" }.joined(separator: "\n")
         let matches = try LocalPrivacyDetector().candidates(in: text, limit: 9)

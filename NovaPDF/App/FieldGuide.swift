@@ -72,18 +72,15 @@ import PDFKit
             NSGraphicsContext.restoreGraphicsState()
             context.endPDFPage()
         }
-        context.closePDF()
-        let doc = PDFDocument(data: data as Data) ?? PDFDocument()
-        let root = PDFOutline()
-        for (index, title) in titles.enumerated() {
-            guard let page = doc.page(at: index) else { continue }
-            let node = PDFOutline()
-            node.label = title.replacingOccurrences(of: "\n", with: " ")
-            node.destination = PDFDestination(page: page, at: CGPoint(x: 0, y: 700))
-            root.insertChild(node, at: index)
+        // Embed bookmarks before finalizing the source PDF. Assigning a new PDFKit
+        // outlineRoot afterwards can appear to work in memory but disappear on save.
+        let chapters: [[CFString: Any]] = titles.enumerated().map { index, title in
+            [kCGPDFOutlineTitle: title.replacingOccurrences(of: "\n", with: " "),
+             kCGPDFOutlineDestination: NSNumber(value: index + 1)]
         }
-        doc.outlineRoot = root
-        return doc
+        context.setOutline([kCGPDFOutlineChildren: chapters] as CFDictionary)
+        context.closePDF()
+        return PDFDocument(data: data as Data) ?? PDFDocument()
     }
 }
 
