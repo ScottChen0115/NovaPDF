@@ -41,7 +41,10 @@ final class LayoutASTAndTableTests: XCTestCase {
         let doc = try XCTUnwrap(PDFDocument(data: RawLayoutFixture.data(streams: [RawLayoutFixture.textPage(financial)])))
         let page = try XCTUnwrap(doc.page(at: 0))
         let layout = try PageLayoutAnalyzer.vectorPage(page, pageNumber: 2)
-        let block = try XCTUnwrap(layout.blocks.first { $0.kind == .table })
+        let diagnostic = try PageLayoutAnalyzer.vectorLines(page).map {
+            "\($0.text.debugDescription): x=\($0.bounds.minX), y=\($0.bounds.midY), w=\($0.bounds.width)"
+        }.joined(separator: " ; ")
+        let block = try XCTUnwrap(layout.blocks.first { $0.kind == .table }, diagnostic)
         let grid = try XCTUnwrap(block.table)
         XCTAssertEqual(grid.rowCount, 3)
         XCTAssertEqual(grid.colCount, 3)

@@ -285,10 +285,10 @@ extension ReadingView {
                         let reflow = try? owner.paragraphResizeStyle(object, on: g.page)
                         owner.edit("调整对象", pages: [g.page]) {
                             after.restore(to: object)
-                            if let reflow { object.font = reflow.0 }
+                            if let reflow { ParagraphReflowEngine.applyFont(reflow.0, to: object) }
                         } revert: {
                             before.restore(to: object)
-                            object.font = oldFont
+                            if reflow != nil, let oldFont { ParagraphReflowEngine.applyFont(oldFont, to: object) }
                         }
                         if let reflow { owner.paragraphNotice = reflow.1 ? ParagraphReflowEngine.overflowNotice : nil }
                     }

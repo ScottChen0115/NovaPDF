@@ -78,6 +78,22 @@ struct ParagraphReflowMetadata: Codable {
         return best
     }
 
+    /// PDFKit's NSFont setter serializes /DA using whole-point sizes on macOS 15.
+    /// Preserve its native font-resource selection and ink, changing only the
+    /// numeric operand of the generated Tf operator.
+    static func applyFont(_ font: NSFont, to annotation: PDFAnnotation) {
+        annotation.font = font
+        let key = PDFAnnotationKey(rawValue: "/DA")
+        guard let appearance = annotation.value(forAnnotationKey: key) as? String,
+              let pattern = try? NSRegularExpression(pattern: #"(?<![0-9.])[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?=\s+Tf\b)"#),
+              let occurrence = pattern.firstMatch(in: appearance, range: NSRange(appearance.startIndex..., in: appearance)),
+              let range = Range(occurrence.range, in: appearance) else { return }
+        let size = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), font.pointSize)
+        var corrected = appearance
+        corrected.replaceSubrange(range, with: size)
+        if corrected != appearance { annotation.setValue(corrected, forAnnotationKey: key) }
+    }
+
     static func lineHeight(_ mode: [CGRect], geometry: PageGeometryEngine, fallback: CGFloat) -> CGFloat {
         let lines = mode.map { $0.applying(geometry.toDisplay).standardized }.sorted { $0.midY > $1.midY }
         let steps = zip(lines, lines.dropFirst()).map { abs($0.midY - $1.midY) }
@@ -147,6 +163,7 @@ extension PDFController {
         let text = textObject(newText, bounds: layout.displayedBounds.applying(geometry.toDisplay.inverted()).standardized, format: fitted)
         text.userName = group
         text.setValue(geometry.rotation, forAnnotationKey: .init(rawValue: "/Rotate"))
+        ParagraphReflowEngine.applyFont(fitted.font, to: text)
         try ParagraphReflowMetadata(originalReplacementText: newText, baseFontSize: format.size,
                                     preferredLineHeight: height).write(to: text)
         return (masks + [(page, text)], layout.overflow)
