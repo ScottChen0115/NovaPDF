@@ -191,6 +191,12 @@ final class RedactionTests: XCTestCase {
             let reinserted = try await reopened.page(2, document: fingerprint, revision: 0)
             XCTAssertNil(reinserted)
         }
+        let sensitiveBytes = Data(second.utf8)
+        let wal = URL(fileURLWithPath: database.path + "-wal")
+        XCTAssertNil(try Data(contentsOf: database).range(of: sensitiveBytes))
+        if FileManager.default.fileExists(atPath: wal.path) {
+            XCTAssertNil(try Data(contentsOf: wal).range(of: sensitiveBytes))
+        }
     }
 
     @MainActor private func waitForRedactionTest(_ predicate: () -> Bool) async throws {
