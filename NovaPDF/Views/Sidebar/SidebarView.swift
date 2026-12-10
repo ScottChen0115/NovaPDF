@@ -15,7 +15,9 @@ struct SidebarView: View {
             HStack(spacing: 6) {
                 Text(pdf.sidebar.rawValue).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.primary.opacity(0.88))
                 Spacer()
-                if pdf.sidebar == .pages {
+                if pdf.sidebar == .project || !pdf.isPrimaryDocumentActive {
+                    IconButton("plus", "添加关联 PDF") { pdf.chooseProjectDocuments() }
+                } else if pdf.sidebar == .pages {
                     Button { pdf.sheet = .goToPage } label: {
                         Text("\(pdf.pageNumber) / \(pdf.count)")
                             .font(.system(size: 10.5, weight: .medium, design: .monospaced)).monospacedDigit()
@@ -30,7 +32,9 @@ struct SidebarView: View {
                     }
                 }
             }.padding(.horizontal, 14).padding(.vertical, 9)
-            switch pdf.sidebar {
+            if !pdf.isPrimaryDocumentActive {
+                projectFiles
+            } else { switch pdf.sidebar {
             case .pages: thumbnails
             case .outline:
                 if pdf.outline.isEmpty { empty("暂无目录书签", symbol: "list.bullet.indent") }
@@ -44,7 +48,8 @@ struct SidebarView: View {
                     }.listStyle(.sidebar)
                 }
             case .annotations: annotations
-            }
+            case .project: projectFiles
+            } }
             Spacer(minLength: 0)
             Rectangle().fill(DesignTokens.dividerHairline).frame(height: 1)
             Button { NSDocumentController.shared.openDocument(nil) } label: {
@@ -64,6 +69,52 @@ struct SidebarView: View {
             .help("打开文件（⌘O）")
         }.background(.ultraThinMaterial)
     }
+    private var projectFiles: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 7) {
+                projectRow(name: pdf.name, detail: "主文档", selected: pdf.isPrimaryDocumentActive, symbol: "doc.text") {
+                    pdf.switchProjectTab(nil)
+                }
+                ForEach(pdf.project.documents) { source in
+                    projectRow(name: source.displayName, detail: "只读 · \(source.pageCount) 页",
+                               selected: pdf.project.activeDocumentID == source.id, symbol: "doc.badge.ellipsis") {
+                        pdf.switchProjectTab(source.id)
+                    }.contextMenu {
+                        Button("在右侧分屏打开") { pdf.displayProjectSplit(source.id) }
+                        Button("与当前文档对比") { pdf.beginComparison(with: source) }
+                        Button("移除关联") { pdf.project.remove(source.id) }
+                    }
+                }
+                if pdf.project.loadingCount > 0 { ProgressView().controlSize(.small).padding(.vertical, 6) }
+                if pdf.project.documents.isEmpty {
+                    Text("拖入 PDF，或点击 + 添加只读关联文档。").font(.caption).foregroundStyle(.secondary)
+                        .padding(7)
+                }
+            }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            let pdfs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
+            guard !pdfs.isEmpty else { return false }
+            pdf.attachProjectDocuments(pdfs)
+            return true
+        }
+    }
+
+    private func projectRow(name: String, detail: String, selected: Bool, symbol: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol).foregroundStyle(selected ? DesignTokens.accentPrimary : .secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).lineLimit(1).font(.caption.weight(.medium))
+                    Text(detail).font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 1)
+            }.padding(6).contentShape(Rectangle())
+                .background(selected ? DesignTokens.accentPrimary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        }.buttonStyle(.plain).help(name)
+    }
+
     private var thumbnails: some View {
         ScrollViewReader { proxy in
             ScrollView {

@@ -50,7 +50,8 @@ struct ReplyBlock: Identifiable {
 
 struct MarkdownReply: View, Equatable {
     let source: String
-    var onCite: ((Int, String?) -> Void)?
+    var onCite: ((Int, String?) -> Void)? = nil
+    var onWorkspaceCite: ((DocumentCitation) -> Void)? = nil
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.source == rhs.source
@@ -86,7 +87,8 @@ struct MarkdownReply: View, Equatable {
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
             if let citation = DocumentCitation(url: url) {
-                onCite?(citation.page, citation.quote)
+                if let onWorkspaceCite { onWorkspaceCite(citation) }
+                else if citation.documentName == nil { onCite?(citation.page, citation.quote) }
                 return .handled
             }
             return .systemAction

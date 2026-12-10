@@ -329,3 +329,41 @@ actor PageWorker {
             && request.session.record(for: request.page).revision == request.key.revision
     }
 }
+
+extension PageWorker {
+    /// Local context for an explicitly selected annotation collection. Covered
+    /// markup has no text, and a redaction is reported only as an aggregate.
+    func contextAnnotations(_ source: PageSource) throws -> String {
+        try Task.checkCancellation()
+        recycleSearchReader(source)
+        return try autoreleasepool {
+            guard let (doc, index) = page(source), doc.allowsCopying, let page = doc.page(at: index) else { return "" }
+            let crop = page.bounds(for: .cropBox)
+            let protected = page.annotations.filter { $0.isRedaction || $0.novaRole == "mask" }
+            var parts = [String]()
+            let redactions = protected.filter(\.isRedaction).count
+            if redactions != 0 { parts.append("[已脱敏]：\(redactions) 个待脱敏区域") }
+            for item in page.annotations {
+                try Task.checkCancellation()
+                guard !item.isRedaction, !item.isPageDecoration, item.novaRole != "mask",
+                      crop.contains(item.bounds), (item.isMarkup || ["FreeText", "Text"].contains(item.type ?? "")),
+                      !protected.contains(where: {
+                          $0 !== item && ($0.isRedaction || item.type != "FreeText")
+                              && $0.bounds.insetBy(dx: -1.5, dy: -1.5).intersects(item.bounds)
+                      }) else { continue }
+                let selected: String?
+                if item.isMarkup, let selection = page.selection(for: item.bounds) {
+                    let rect = selection.bounds(for: page).standardized
+                    selected = !rect.isEmpty && crop.contains(rect)
+                        && !protected.contains(where: { $0.bounds.insetBy(dx: -1.5, dy: -1.5).intersects(rect) })
+                        ? selection.string : nil
+                } else { selected = nil }
+                let note = item.contents ?? item.popup?.contents
+                let detail = [selected, note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                if !detail.isEmpty { parts.append(ContextGraph.prefix(detail, utf8Bytes: 850)) }
+                if parts.count >= 30 { parts.append("此页其他批注因本地预算未包含。"); break }
+            }
+            return parts.joined(separator: "\n")
+        }
+    }
+}

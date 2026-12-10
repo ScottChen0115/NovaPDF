@@ -32,6 +32,15 @@ extension PDFController {
     }
 
     func toggleSplit(_ axis: SplitAxis? = nil) {
+        if project.secondaryDocumentID != nil {
+            project.showInSecondary(nil)
+            if axis == nil { return }
+            if project.activeDocumentID != nil { switchProjectTab(nil) }
+        }
+        if let id = project.activeDocumentID {
+            displayProjectSplit(id)
+            return
+        }
         if let axis { presentation.splitAxis = axis }
         if secondary != nil, axis == nil {
             activate(primary)

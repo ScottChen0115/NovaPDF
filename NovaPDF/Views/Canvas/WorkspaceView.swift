@@ -22,14 +22,24 @@ struct WorkspaceView: View {
                         SidebarView(pdf: pdf).frame(width: left).transition(.move(edge: .leading).combined(with: .opacity))
                         Color.clear.frame(width: divider)
                     }
-                    Group {
-                        if pdf.presentation.pageStudio {
-                            PageStudioView(pdf: pdf)
-                        } else if let secondary = pdf.secondary {
-                            if pdf.presentation.splitAxis == .horizontal {
-                                HSplitView { viewport(pdf.primary); viewport(secondary) }
-                            } else { VSplitView { viewport(pdf.primary); viewport(secondary) } }
-                        } else { viewport(pdf.primary) }
+                    VStack(spacing: 0) {
+                        if !pdf.project.documents.isEmpty { ProjectTabStrip(pdf: pdf) }
+                        Group {
+                            if pdf.presentation.pageStudio && pdf.isPrimaryDocumentActive {
+                                PageStudioView(pdf: pdf)
+                            } else if let linked = pdf.project.secondaryDocument {
+                                HSplitView {
+                                    projectPrimaryViewport
+                                    LinkedDocumentViewport(source: linked,
+                                        navigation: pdf.project.navigation.flatMap { $0.pane == .secondary ? $0 : nil },
+                                        project: pdf.project, closeSplit: { pdf.project.showInSecondary(nil) })
+                                }
+                            } else if let secondary = pdf.secondary, pdf.isPrimaryDocumentActive {
+                                if pdf.presentation.splitAxis == .horizontal {
+                                    HSplitView { viewport(pdf.primary); viewport(secondary) }
+                                } else { VSplitView { viewport(pdf.primary); viewport(secondary) } }
+                            } else { projectPrimaryViewport }
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     if pdf.inspectorVisible {
                         Color.clear.frame(width: divider)
@@ -77,6 +87,18 @@ struct WorkspaceView: View {
         } message: { Text(pdf.error ?? "") }
         .sheet(item: $pdf.sheet) { kind in EditorSheetView(kind: kind, pdf: pdf) }
         .sheet(item: $pdf.draft) { draft in NoteEditor(pdf: pdf, draft: draft) }
+        .sheet(item: $pdf.comparison) { comparison in
+            DocumentCompareView(comparison: comparison) { pdf.askAgent?($0) }
+        }
+    }
+    @ViewBuilder private var projectPrimaryViewport: some View {
+        if let linked = pdf.project.activeDocument {
+            LinkedDocumentViewport(source: linked,
+                navigation: pdf.project.navigation.flatMap { $0.pane == .main ? $0 : nil },
+                project: pdf.project)
+        } else {
+            viewport(pdf.primary)
+        }
     }
     private func paneDivider(left: Bool, width: CGFloat, maximum: CGFloat,
                              update: @escaping (CGFloat) -> Void) -> some View {

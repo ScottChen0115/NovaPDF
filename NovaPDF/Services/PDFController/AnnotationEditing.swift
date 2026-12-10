@@ -3,6 +3,7 @@ import PDFKit
 
 extension PDFController {
     func checkEditing() throws {
+        try requirePrimaryDocument()
         guard document.allowsCommenting else { throw WorkspaceError("此文档限制编辑。") }
     }
     func group(_ item: PDFAnnotation) -> [PDFAnnotation] {

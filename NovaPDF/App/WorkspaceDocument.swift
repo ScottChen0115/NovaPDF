@@ -44,6 +44,7 @@ final class WorkspaceDocument: NSDocument {
         guard loaded?.isEncrypted == false, let fresh = try? SnapshotLease(copying: url) else { return }
         lease = fresh
         workspace?.pdf.session.rotateSnapshot(fresh)
+        workspace?.pdf.project.primaryDidSave(at: url)
     }
 
     override func write(to url: URL, ofType typeName: String) throws {
@@ -144,7 +145,7 @@ final class WorkspaceDocument: NSDocument {
         win.center()
         super.init(window: win)
         shouldCascadeWindows = true
-        pdf.saveFile = { [weak self] in (self?.document as? NSDocument)?.save(nil) }
+        pdf.saveFile = { [weak self] in self?.savePrimaryPDF(nil) }
         pdf.sourceURL = { [weak self] in (self?.document as? NSDocument)?.fileURL }
         pdf.askAgent = { [weak self] prompt in
             guard let self else { return }
@@ -157,19 +158,38 @@ final class WorkspaceDocument: NSDocument {
     private func route(_ shortcut: InlineEditShortcut) -> Bool {
         (window as? WorkspaceInputWindow)?.performInlineShortcut(shortcut, pdf: pdf) ?? false
     }
+    @objc func addProjectPDFs(_ sender: Any?) { pdf.chooseProjectDocuments() }
+    @objc func undoPrimaryEdit(_ sender: Any?) { performWorkspaceUndo(redo: false) }
+    @objc func redoPrimaryEdit(_ sender: Any?) { performWorkspaceUndo(redo: true) }
+    private func performWorkspaceUndo(redo: Bool) {
+        if let manager = (window?.firstResponder as? NSTextView)?.undoManager, manager !== pdf.undo {
+            if redo { manager.redo() } else { manager.undo() }
+            return
+        }
+        guard pdf.canPerformPrimaryActions else { return }
+        if redo { pdf.undo.redo() } else { pdf.undo.undo() }
+    }
+    @objc func savePrimaryPDF(_ sender: Any?) {
+        pdf.attempt { try pdf.requirePrimaryDocument(); (document as? NSDocument)?.save(sender) }
+    }
+    @objc func savePrimaryPDFAs(_ sender: Any?) {
+        pdf.attempt { try pdf.requirePrimaryDocument(); (document as? NSDocument)?.saveAs(sender) }
+    }
     @objc func showCommandPalette(_ sender: Any?) { _ = route(.palette) }
     @objc func showSmartEdit(_ sender: Any?) { _ = route(.smart) }
     @objc func showInlineAI(_ sender: Any?) { _ = route(.inline) }
     @objc func acceptSuggestedEdit(_ sender: Any?) { _ = route(.accept) }
     @objc func rejectSuggestedEdit(_ sender: Any?) { _ = route(.reject) }
     @objc func acceptAllSuggestedEdits(_ sender: Any?) { _ = route(.acceptAll) }
+    @objc func comparePDFs(_ sender: Any?) { pdf.beginComparison() }
     @objc func splitPDF(_ sender: Any?) { pdf.toggleSplit() }
-    @objc func nextPDFMatch(_ sender: Any?) { pdf.nextMatch(1) }
-    @objc func previousPDFMatch(_ sender: Any?) { pdf.nextMatch(-1) }
+    @objc func nextPDFMatch(_ sender: Any?) { if pdf.canPerformPrimaryActions { pdf.nextMatch(1) } }
+    @objc func previousPDFMatch(_ sender: Any?) { if pdf.canPerformPrimaryActions { pdf.nextMatch(-1) } }
     @objc func changePaperTheme(_ sender: NSMenuItem) {
         if let theme = PaperTheme(rawValue: sender.title) { pdf.presentation.theme = theme }
     }
     @objc func performZoom(_ sender: NSMenuItem) {
+        guard pdf.canPerformPrimaryActions else { return }
         switch sender.keyEquivalent {
         case "+": pdf.view.zoomIn(nil)
         case "-": pdf.view.zoomOut(nil)
@@ -177,14 +197,20 @@ final class WorkspaceDocument: NSDocument {
         default: pdf.fitPage()
         }
     }
-    @objc func exportRedacted(_ sender: Any?) { pdf.exportRedactedCopy() }
-    @objc func exportFlat(_ sender: Any?) { pdf.view.finishInline(); pdf.exportFlattened() }
-    @objc func printPDF(_ sender: Any?) { pdf.view.finishInline(); pdf.view.print(with: NSPrintInfo.shared, autoRotate: true) }
-    @objc func openBatchOCR(_ sender: Any?) { pdf.sheet = .batchOCR }
-    @objc func findInPDF(_ sender: Any?) { pdf.openFind() }
-    @objc func goBackInPDF(_ sender: Any?) { if !route(.previous) { pdf.view.goBack(sender) } }
-    @objc func goForwardInPDF(_ sender: Any?) { if !route(.next) { pdf.view.goForward(sender) } }
-    @objc func goToPageInPDF(_ sender: Any?) { pdf.sheet = .goToPage }
+    @objc func exportRedacted(_ sender: Any?) {
+        pdf.attempt { try pdf.requirePrimaryDocument(); pdf.exportRedactedCopy() }
+    }
+    @objc func exportFlat(_ sender: Any?) {
+        pdf.attempt { try pdf.requirePrimaryDocument(); pdf.view.finishInline(); pdf.exportFlattened() }
+    }
+    @objc func printPDF(_ sender: Any?) {
+        pdf.attempt { try pdf.requirePrimaryDocument(); pdf.view.finishInline(); pdf.view.print(with: NSPrintInfo.shared, autoRotate: true) }
+    }
+    @objc func openBatchOCR(_ sender: Any?) { if pdf.canPerformPrimaryActions { pdf.sheet = .batchOCR } }
+    @objc func findInPDF(_ sender: Any?) { if pdf.canPerformPrimaryActions { pdf.openFind() } }
+    @objc func goBackInPDF(_ sender: Any?) { if pdf.canPerformPrimaryActions, !route(.previous) { pdf.view.goBack(sender) } }
+    @objc func goForwardInPDF(_ sender: Any?) { if pdf.canPerformPrimaryActions, !route(.next) { pdf.view.goForward(sender) } }
+    @objc func goToPageInPDF(_ sender: Any?) { if pdf.canPerformPrimaryActions { pdf.sheet = .goToPage } }
     @objc func toggleSidebarPanel(_ sender: Any?) { pdf.togglePanel(assistant: false) }
     @objc func toggleAgent(_ sender: Any?) { pdf.togglePanel(assistant: true) }
 }

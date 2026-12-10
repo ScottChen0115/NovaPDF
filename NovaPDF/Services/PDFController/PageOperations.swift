@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 extension PDFController {
     func organize(_ operation: String, numbers: [Int], destination: Int? = nil) throws {
+        try requirePrimaryDocument()
         guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制页面编辑。") }
         guard !numbers.isEmpty, Set(numbers).count == numbers.count else { throw WorkspaceError("请选择互不重复的页码。") }
         let selected = try numbers.sorted().map(page)
@@ -57,6 +58,7 @@ extension PDFController {
         else if let page = document.page(at: min(max(0, position - 1), pages.count - 1)) { jump(page) }
     }
     func insertBlank() {
+        guard isPrimaryDocumentActive else { return }
         attempt {
             guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制页面编辑。") }
             let original = (0..<count).compactMap(document.page(at:))
@@ -69,6 +71,7 @@ extension PDFController {
         }
     }
     func insertPDF(append: Bool = false) {
+        guard isPrimaryDocumentActive else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.pdf]
         panel.allowsMultipleSelection = append
@@ -92,6 +95,7 @@ extension PDFController {
         }
     }
     func extract() {
+        guard isPrimaryDocumentActive else { return }
         attempt {
             guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制页面提取。") }
             let result = PDFDocument()

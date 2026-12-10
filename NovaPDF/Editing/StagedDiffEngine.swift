@@ -114,6 +114,7 @@ final class StagedDiffStore {
     }
 
     private func validate(in pdf: PDFController) throws {
+        try pdf.requirePrimaryDocument()
         guard !pdf.sessionClosed, !pdf.isLocked,
               self.pdf == nil || self.pdf === pdf,
               basedOnRevision == nil || basedOnRevision == pdf.revision else {

@@ -3,9 +3,9 @@ import PDFKit
 
 enum WorkspaceMode: String, CaseIterable { case read = "阅读", edit = "编辑", annotate = "批注", pages = "页面" }
 enum SidebarTab: String, CaseIterable {
-    case pages = "缩略图", outline = "目录", annotations = "批注"
+    case pages = "缩略图", outline = "目录", annotations = "批注", project = "项目"
     var symbol: String {
-        switch self { case .pages: "rectangle.grid.1x2"; case .outline: "list.bullet.indent"; case .annotations: "text.bubble" }
+        switch self { case .pages: "rectangle.grid.1x2"; case .outline: "list.bullet.indent"; case .annotations: "text.bubble"; case .project: "folder.badge.gearshape" }
     }
 }
 enum Ink: String, CaseIterable, Sendable {

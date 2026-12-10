@@ -101,6 +101,7 @@ struct ProposedDocumentEdit: Decodable {
 struct ToolArguments: Decodable {
     var format: String?
     var table_number: Int?
+    var document_names: [String]?
     var row_offset: Int?
     var edits: [ProposedDocumentEdit]?
     var top_k: Int?

@@ -21,6 +21,7 @@ struct ToolResult {
     let pdf: PDFController
     let approval: (PendingApproval) async -> Bool
     let configuration: APIConfiguration?
+    let workspaceScope: Set<UUID?>?
 
     init(pdf: PDFController, confirm: @escaping ([Int]) async -> Bool) {
         self.init(pdf: pdf, configuration: nil) { approval in
@@ -28,9 +29,11 @@ struct ToolResult {
             return false
         }
     }
-    init(pdf: PDFController, configuration: APIConfiguration? = nil, approval: @escaping (PendingApproval) async -> Bool) {
+    init(pdf: PDFController, configuration: APIConfiguration? = nil, workspaceScope: Set<UUID?>? = nil,
+         approval: @escaping (PendingApproval) async -> Bool) {
         self.pdf = pdf
         self.configuration = configuration
+        self.workspaceScope = workspaceScope
         self.approval = approval
     }
     private func result(_ content: String, _ title: String, _ page: PDFPage?, annotation: PDFAnnotation? = nil, rect: CGRect? = nil) -> ToolResult {
@@ -68,13 +71,18 @@ struct ToolResult {
     func execute(_ call: ToolCall) async throws -> ToolResult {
         try Task.checkCancellation()
         let name = call.function.name
-        guard let schema = (ToolSchema.catalog + ToolSchema.knowledgeTools + [.vision, .tableExtraction]).first(where: { $0.function.name == name }) else { throw WorkspaceError("未知工具：\(name)。") }
+        if (!pdf.canPerformPrimaryActions || workspaceScope != nil) && name != "search_workspace_documents" {
+            throw WorkspaceError("当前预览的是只读关联 PDF；使用 search_workspace_documents 阅读关联文档，或切回主文档。")
+        }
+        guard let schema = (ToolSchema.catalog + ToolSchema.knowledgeTools + [.vision, .tableExtraction, .workspaceSearch]).first(where: { $0.function.name == name }) else { throw WorkspaceError("未知工具：\(name)。") }
         let args = try schema.decode(call.function.arguments)
         let visible = pdf.view.currentPage ?? pdf.document.page(at: 0)
         if ["read_page_text", "search_in_pdf", "highlight_passage", "run_ocr_on_pages", "replace_pdf_text", "propose_document_edits"].contains(name), !pdf.document.allowsCopying {
             throw WorkspaceError("此文档限制文字提取。")
         }
         switch name {
+        case "search_workspace_documents":
+            return try await searchWorkspaceDocuments(args)
         case "extract_tables_from_pages":
             return try await extractTables(args)
         case "semantic_search_pdf", "inspect_page_visual", "mark_redactions", "edit_outline", "crop_pages", "propose_document_edits":

@@ -42,6 +42,7 @@ import PDFKit
 
 extension PDFController {
     func addBookmark(title: String, page targetPage: PDFPage? = nil, parentPath: [Int]? = nil) throws {
+        try requirePrimaryDocument()
         guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制目录编辑。") }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw WorkspaceError("请输入书签标题。") }
@@ -60,6 +61,7 @@ extension PDFController {
     }
 
     func renameBookmark(path: [Int], to newTitle: String) throws {
+        try requirePrimaryDocument()
         guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制目录编辑。") }
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw WorkspaceError("书签标题不能为空。") }
@@ -71,6 +73,7 @@ extension PDFController {
     }
 
     func removeBookmark(path: [Int]) throws {
+        try requirePrimaryDocument()
         guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制目录编辑。") }
         let before = OutlineSnapshot.capture(document.outlineRoot)
         let after = OutlineSnapshot(roots: deleteNode(in: before.roots, path: path))

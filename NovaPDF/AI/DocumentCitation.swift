@@ -4,6 +4,7 @@ import SwiftUI
 struct DocumentCitation: Equatable {
     let page: Int
     let quote: String?
+    let documentName: String?
 
 
     var url: URL? {
@@ -11,29 +12,39 @@ struct DocumentCitation: Equatable {
         components.scheme = "novapdf-cite"
         components.host = "page"
         components.path = "/\(page)"
-        components.queryItems = quote.map { [URLQueryItem(name: "q", value: $0)] }
+        var items = [URLQueryItem]()
+        if let quote { items.append(.init(name: "q", value: quote)) }
+        if let documentName { items.append(.init(name: "doc", value: documentName)) }
+        components.queryItems = items.isEmpty ? nil : items
         return components.url
     }
 
-    init(page: Int, quote: String?) { self.page = page; self.quote = quote }
+    init(page: Int, quote: String?, documentName: String? = nil) {
+        self.page = page
+        self.quote = quote
+        self.documentName = documentName
+    }
 
     init?(url: URL) {
         guard url.scheme == "novapdf-cite", url.host == "page",
               let page = Int(url.lastPathComponent), page > 0 else { return nil }
         self.page = page
-        quote = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        quote = items?.first { $0.name == "q" }?.value
+        documentName = items?.first { $0.name == "doc" }?.value
     }
 
     static func link(_ content: inout AttributedString) {
         // Work on parsed runs so fenced and inline code, and existing links, stay intact.
         let source = String(content.characters)
-        let pattern = /\[(?:[pP]\.?\s*([0-9]+)(?:\s+"([^"\n]{1,240})")?|第\s*([0-9]+)\s*页)\]/
+        let pattern = /\[(?:(?:([^\[\]·\r\n]{1,180})\s*·\s*)?[pP]\.?\s*([0-9]+)(?:\s+"([^"\n]{1,240})")?|第\s*([0-9]+)\s*页)\]/
         for match in source.matches(of: pattern).reversed() {
-            let (_, first, quote, chinese) = match.output
+            let (_, label, first, quote, chinese) = match.output
             guard let number = Int(first ?? chinese ?? ""), number > 0,
                   let lower = AttributedString.Index(match.range.lowerBound, within: content),
                   let upper = AttributedString.Index(match.range.upperBound, within: content),
-                  let url = DocumentCitation(page: number, quote: quote.map(String.init)).url else { continue }
+                  let url = DocumentCitation(page: number, quote: quote.map(String.init),
+                      documentName: label.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }).url else { continue }
             let range = lower..<upper
             guard content[range].runs.allSatisfy({
                 $0.link == nil && $0.inlinePresentationIntent?.contains(.code) != true
@@ -46,10 +57,31 @@ struct DocumentCitation: Equatable {
 }
 
 extension PDFController {
+    func revealWorkspaceCitation(_ citation: DocumentCitation) {
+        let labels = WorkspaceSourceLabels(pdf: self)
+        if let label = citation.documentName {
+            guard let item = labels.resolve(label) else {
+                error = "引用中的文档不在当前工作区：\(label)"
+                return
+            }
+            if let id = item.id {
+                project.navigate(to: id, pageNumber: citation.page, quote: citation.quote)
+            } else {
+                project.select(nil)
+                revealCitation(citation.page, quote: citation.quote)
+            }
+        } else if let active = project.activeDocumentID {
+            project.navigate(to: active, pageNumber: citation.page, quote: citation.quote)
+        } else {
+            revealCitation(citation.page, quote: citation.quote)
+        }
+    }
+
     func revealCitation(_ number: Int, quote: String?) {
         guard let page = try? page(number) else { return }
         let reader = view
-        let selected = document.allowsCopying ? quote.flatMap { try? exactSelection($0, on: page) } : nil
+        let candidate = document.allowsCopying ? quote.flatMap { try? exactSelection($0, on: page) } : nil
+        let selected = safeSelectionText(candidate) != nil ? candidate : nil
         let bounds = selected?.bounds(for: page).intersection(page.bounds(for: .cropBox))
         let target = bounds.flatMap { $0.isNull || $0.isEmpty ? nil : $0 }
         jump(page, rect: target)

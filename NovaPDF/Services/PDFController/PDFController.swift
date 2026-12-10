@@ -8,6 +8,7 @@ final class PDFController: NSObject {
     let session: DocumentSession
     var document: PDFDocument { session.document }
     var name: String
+    let project = ProjectContext()
     let primary = ReadingView()
     var secondary: ReadingView?
     var activeSecondary = false
@@ -15,6 +16,7 @@ final class PDFController: NSObject {
     let presentation = WorkspacePresentation()
     let stagedDiff = StagedDiffStore()
     let undo: UndoManager
+    var comparison: DocumentComparisonSession?
     var mode = WorkspaceMode.read {
         didSet {
             guard mode != oldValue else { return }
@@ -72,6 +74,19 @@ final class PDFController: NSObject {
         outline = document.outlineRoot.map { OutlineEntry(node: $0).children ?? [] } ?? []
         super.init()
         stagedDiff.pdf = self
+        project.primaryName = { [weak self] in self?.name ?? "" }
+        project.primaryURL = { [weak self] in self?.sourceURL?() }
+        project.primaryFingerprint = { [weak self] in await self?.session.persistentDocument() }
+        project.willSwitchTab = { [weak self] _ in
+            guard let self else { return }
+            if isPrimaryDocumentActive {
+                view.finishInline()
+                dismissSelection()
+                closeInlineAI(focus: false)
+                select(nil)
+            }
+            presentation.pageStudio = false
+        }
         view.owner = self
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical
@@ -136,6 +151,7 @@ final class PDFController: NSObject {
     private(set) var sessionClosed = false
     func closeSession() {
         sessionClosed = true
+        project.close()
         stagedDiff.rejectAll()
         Task { [knowledge = session.knowledge] in await knowledge.close() }
         cancelBatchOCR()
@@ -201,6 +217,7 @@ final class PDFController: NSObject {
 
     func edit(_ title: String, delta: DocumentDelta, apply: @escaping @MainActor () -> Void,
               revert: @escaping @MainActor () -> Void) {
+        guard canPerformPrimaryActions else { return }
         let interval = documentSignposts.beginInterval("Edit transaction")
         defer { documentSignposts.endInterval("Edit transaction", interval) }
         let opensGroup = undo.groupingLevel == 0 && !undo.isUndoing && !undo.isRedoing
@@ -240,6 +257,7 @@ final class PDFController: NSObject {
 
     @discardableResult
     func mark(_ selection: PDFSelection?, type: PDFAnnotationSubtype, color: Ink, comment: String = "") throws -> [PDFAnnotation] {
+        try requirePrimaryDocument()
         guard document.allowsCommenting else { throw WorkspaceError("此文档限制批注。") }
         guard let selection else { throw WorkspaceError("请先选中页面上的文字。") }
         let group = session.annotations.makeGroupID()
@@ -267,6 +285,7 @@ final class PDFController: NSObject {
     }
 
     func note(on page: PDFPage, at point: CGPoint, text: String, type: PDFAnnotationSubtype, box displayBox: PDFDisplayBox = .cropBox) throws -> PDFAnnotation {
+        try requirePrimaryDocument()
         guard document.allowsCommenting else { throw WorkspaceError("此文档限制批注。") }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw WorkspaceError("请输入便签内容。") }
         let box = page.bounds(for: displayBox)
@@ -289,6 +308,7 @@ final class PDFController: NSObject {
         return annotation
     }
     func replaceText(of annotation: PDFAnnotation, with text: String) throws {
+        try requirePrimaryDocument()
         guard document.allowsCommenting else { throw WorkspaceError("此文档限制批注。") }
         let previous = annotation.contents
         guard previous != text else { return }

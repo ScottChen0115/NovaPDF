@@ -39,6 +39,6 @@ extension ToolSchema {
     ]
 
     static func available(for configuration: APIConfiguration) -> [Self] {
-        catalog + knowledgeTools + [tableExtraction] + (configuration.supportsVision ? [vision] : [])
+        catalog + knowledgeTools + [tableExtraction, workspaceSearch] + (configuration.supportsVision ? [vision] : [])
     }
 }

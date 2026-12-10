@@ -18,6 +18,7 @@ struct WorkspaceCommand: Identifiable {
         (.eraser,"批注橡皮擦","eraser"), (.strike,"删除线","strikethrough"),
         (.original,"编辑原文","edit original"), (.mask,"局部擦除","mask"), (.redaction,"标记真脱敏","redact tm")]
     static func choose(_ tool: CanvasTool, in pdf: PDFController) {
+        guard pdf.canPerformPrimaryActions else { return }
         guard tool == .pointer || (!pdf.isLocked && pdf.document.allowsCommenting) else { return }
         pdf.view.finishInline()
         if tool == .text || tool == .mask || tool == .original || tool == .redaction { pdf.mode = .edit }
@@ -31,10 +32,21 @@ struct WorkspaceCommand: Identifiable {
         func add(_ title: String, _ alias: String, _ key: String = "", _ reason: String? = nil, _ action: @escaping @MainActor () -> Void) {
             rows.append(.init(title: title, alias: alias, shortcut: key, reason: reason, action: action))
         }
+        if !pdf.canPerformPrimaryActions {
+            add("返回主文档","main document zd") { pdf.switchProjectTab(nil); pdf.focusCanvas() }
+            add("添加关联文档","attach project add pdf","⇧⌘O") { pdf.chooseProjectDocuments() }
+            add("打开文件","open dk","⌘O") { NSDocumentController.shared.openDocument(nil) }
+            add("文档助手","assistant wdzs","⇧⌘A") { pdf.togglePanel(assistant: true) }
+            return rows
+        }
+        add("添加关联文档","attach project add pdf","⇧⌘O") { pdf.chooseProjectDocuments() }
         add("查找文档","find cz","⌘F") { pdf.openFind() }
         add("左右分屏","split horizontal zyfp","⌃⌘D") { pdf.toggleSplit(.horizontal) }
         add("上下分屏","split vertical sxfp") { pdf.toggleSplit(.vertical) }
         if pdf.secondary != nil { add("关闭分屏","close split gbfp") { pdf.toggleSplit() } }
+        add("对比两份 PDF…","compare diff duibi","⌥⌘D",pdf.isLocked && pdf.isPrimaryDocumentActive ? "文档尚未解锁" : nil) {
+            pdf.beginComparison()
+        }
         add("适应宽度","fit width sykd") { pdf.fitWidth() }
         add("适应页面","fit page syym","⌘9") { pdf.fitPage() }
         add("实际大小","actual size sjdx","⌘0") { pdf.view.scaleFactor = 1 }
@@ -80,7 +92,12 @@ struct WorkspaceCommand: Identifiable {
     }
     static func matches(_ query: String, pdf: PDFController) -> [WorkspaceCommand] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let n = Int(q), n > 0 {
+        if let n = Int(q), n > 0, let source = pdf.project.activeDocument {
+            return [.init(title: "前往关联文档第 \(n) 页", alias: "linked goto", shortcut: "↩", reason: n > source.pageCount ? "页码超出范围" : nil) {
+                pdf.project.navigate(to: source.id, pageNumber: n)
+            }]
+        }
+        if let n = Int(q), n > 0, pdf.canPerformPrimaryActions {
             return [.init(title: "前往第 \(n) 页", alias: "goto", shortcut: "↩", reason: n > pdf.count ? "页码超出范围" : nil) {
                 if let p = try? pdf.page(n) { pdf.jump(p) }
             }]

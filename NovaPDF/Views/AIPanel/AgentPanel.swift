@@ -184,15 +184,7 @@ struct AgentPanel: View {
                     }
                 }.disabled(agent.busy)
                 VStack(alignment: .leading, spacing: 8) {
-                    AssistantComposer(text: $agent.input) { agent.send(agent.input) }
-                        .overlay(alignment: .topLeading) {
-                            if agent.input.isEmpty {
-                                Text("询问这份文档，或下达编辑指令…")
-                                    .foregroundStyle(.secondary.opacity(0.75))
-                                    .font(DesignTokens.body)
-                                    .padding(.top, 4).padding(.leading, 6).allowsHitTesting(false)
-                            }
-                        }
+                    WorkspaceComposer(agent: agent)
                     HStack(spacing: 8) {
                         HStack(spacing: 2) {
                             ForEach([false, true], id: \.self) { deep in
@@ -213,7 +205,7 @@ struct AgentPanel: View {
                             .buttonStyle(.plain).help("停止生成")
                         } else {
                             let ready = !agent.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            Button { agent.send(agent.input) } label: {
+                            Button { agent.sendComposer() } label: {
                                 Image(systemName: "arrow.up.circle.fill")
                                     .font(.system(size: 25))
                                     .foregroundStyle(ready ? DesignTokens.accentPrimary : Color.secondary.opacity(0.35))
@@ -404,7 +396,7 @@ private struct MessageView: View {
                     .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(DesignTokens.borderSubtle, lineWidth: 0.5))
                 }
                 if !row.text.isEmpty {
-                    MarkdownReply(source: row.text, onCite: agent.pdf.revealCitation).equatable()
+                    MarkdownReply(source: row.text, onWorkspaceCite: agent.pdf.revealWorkspaceCitation).equatable()
                 }
                 if !row.actions.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
