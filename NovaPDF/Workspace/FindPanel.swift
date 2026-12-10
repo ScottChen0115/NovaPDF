@@ -4,9 +4,48 @@ import SwiftUI
 struct SearchOptions: Equatable, Sendable {
     var caseSensitive = false, wholeWord = false, regex = false
     func expression(_ query: String) throws -> NSRegularExpression {
-        var pattern = regex ? query : NSRegularExpression.escapedPattern(for: query)
-        if wholeWord { pattern = "(?<![\\p{L}\\p{N}_])(?:" + pattern + ")(?![\\p{L}\\p{N}_])" }
+        var pattern = regex ? query : Self.literalPattern(query)
+        if wholeWord {
+            let word = regex ? #"[\p{L}\p{N}_]"# : #"[\p{L}\p{N}\u2F00-\u2FD5_]"#
+            pattern = "(?<!" + word + ")(?:" + pattern + ")(?!" + word + ")"
+        }
         return try NSRegularExpression(pattern: pattern, options: caseSensitive ? [.anchorsMatchLines] : [.caseInsensitive, .anchorsMatchLines])
+    }
+
+    // Some PDFKit versions decode the same visible Chinese glyph as a Kangxi
+    // radical (e.g. U+2F42 rather than U+6587). Expand literal search atoms,
+    // never the page text: returned ranges remain original PDFKit UTF-16 offsets.
+    // Only these single-scalar equivalences are allowed; regex syntax, ligatures,
+    // account numbers, mathematical symbols and other compatibility pairs stay literal.
+    private static let radicalAtoms: [Unicode.Scalar: String] = {
+        var groups = [Unicode.Scalar: [Unicode.Scalar]]()
+        for code in UInt32(0x2F00)...UInt32(0x2FD5) {
+            guard let radical = Unicode.Scalar(code) else { continue }
+            let units = String(radical).precomposedStringWithCompatibilityMapping.unicodeScalars
+            guard units.count == 1, let ideograph = units.first, ideograph != radical else { continue }
+            groups[ideograph, default: []].append(radical)
+        }
+        var atoms = [Unicode.Scalar: String]()
+        for (ideograph, radicals) in groups {
+            let members = [ideograph] + radicals
+            let atom = "[" + members.map { String($0) }.joined() + "]"
+            for member in members { atoms[member] = atom }
+        }
+        return atoms
+    }()
+
+    private static func literalPattern(_ query: String) -> String {
+        guard query.unicodeScalars.contains(where: { (0x2F00...0x9FFF).contains($0.value) }) else {
+            return NSRegularExpression.escapedPattern(for: query)
+        }
+        var result = "", literal = ""
+        for scalar in query.unicodeScalars {
+            if let equivalent = radicalAtoms[scalar] {
+                if !literal.isEmpty { result += NSRegularExpression.escapedPattern(for: literal); literal = "" }
+                result += equivalent
+            } else { literal.unicodeScalars.append(scalar) }
+        }
+        return result + NSRegularExpression.escapedPattern(for: literal)
     }
 }
 struct FindPanel: View {

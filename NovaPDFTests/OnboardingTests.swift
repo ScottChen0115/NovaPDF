@@ -20,20 +20,84 @@ final class OnboardingTests: XCTestCase {
         for (index, marker) in markers.enumerated() {
             let page = try XCTUnwrap(guide.page(at: index))
             let extracted = try XCTUnwrap(page.string)
-            let text = extracted.filter { !$0.isWhitespace }
-            if !text.contains(marker) {
+            let rawText = extracted.filter { !$0.isWhitespace }
+            // PDFKit can encode the same visible CJK glyph as a Kangxi radical on macOS 15.
+            // Compare all characters by their compatibility forms; never discard a non-space glyph.
+            let text = rawText.precomposedStringWithCompatibilityMapping
+            let query = marker.filter { !$0.isWhitespace }.precomposedStringWithCompatibilityMapping
+            if !text.contains(query) {
                 // Store only the synthetic guide, with the exact native text for cross-OS diagnosis.
                 let artifact = XCTAttachment(data: file, uniformTypeIdentifier: "com.adobe.pdf")
                 artifact.name = "Generated field guide – missing workflow on page \(index + 1)"
                 artifact.lifetime = .keepAlways
                 add(artifact)
             }
-            XCTAssertTrue(text.contains("4.0旗舰版"), "Missing edition on page \(index + 1)")
-            XCTAssertTrue(text.contains(marker),
+            XCTAssertTrue(rawText.contains("4.0旗舰版"), "Missing edition on page \(index + 1)")
+            if index < 2 { XCTAssertTrue(rawText.contains(marker), "Ordinary workflow text on page \(index + 1)") }
+            XCTAssertTrue(text.contains(query),
                           "Missing searchable workflow ‘\(marker)’ on page \(index + 1). PDFKit extracted: \(extracted)")
             XCTAssertTrue(page.annotations.isEmpty)
             XCTAssertTrue(outline.child(at: index)?.destination?.page === page)
         }
+    }
+
+    @MainActor func testTypingUnifiedChineseInFindSelectsTheOriginalThirdPageHeading() async throws {
+        let file = try XCTUnwrap(FieldGuide.make().dataRepresentation())
+        let document = try XCTUnwrap(PDFDocument(data: file))
+        let pdf = PDFController(document: document, name: "Synthetic guide", undo: UndoManager())
+        defer { pdf.closeSession() }
+        let typed = "双文档语义比对"
+        let page = try XCTUnwrap(document.page(at: 2))
+        let pageText = try XCTUnwrap(page.string) as NSString
+
+        // This is the same binding and task as the visible Find field, not PDFDocument.findString.
+        pdf.openFind()
+        pdf.query = typed
+        await pdf.searchTask?.value
+        XCTAssertNil(pdf.searchMessage)
+        XCTAssertEqual(pdf.matches.count, 1, "Expected one literal heading; extracted page: \(pageText)")
+        let selection = try XCTUnwrap(pdf.matches.first)
+        pdf.revealMatch(0)
+        XCTAssertEqual(selection.pages.count, 1)
+        XCTAssertTrue(selection.pages.first === page)
+        let selected = try XCTUnwrap(selection.string)
+        XCTAssertEqual(selected.precomposedStringWithCompatibilityMapping, typed)
+        var original = ""
+        for index in 0..<selection.numberOfTextRanges(on: page) {
+            let span = selection.range(at: index, on: page)
+            guard span.location != NSNotFound, NSMaxRange(span) <= pageText.length else {
+                return XCTFail("Find result was not in the original PDFKit page's UTF-16 coordinate space")
+            }
+            original += pageText.substring(with: span)
+        }
+        XCTAssertEqual(original.precomposedStringWithCompatibilityMapping, typed)
+    }
+
+    func testLiteralFindPreservesOriginalUTF16OffsetsAndExplicitRegexStaysExact() throws {
+        let canonical = "双文档语义比对"
+        let legacy = "双\u{2F42}档语义\u{2F50}对" // PDFKit on macOS 15: ⽂ (radical), ⽐ (radical)
+        let prefix = "🧭："
+        let text = prefix + legacy + "\n" + canonical + "\n双文档语义比队"
+        let full = NSRange(text.startIndex..., in: text)
+        let raw = text as NSString
+        let size = (canonical as NSString).length
+        let first = NSRange(location: (prefix as NSString).length, length: size)
+        let second = NSRange(location: NSMaxRange(first) + 1, length: size)
+        XCTAssertEqual(first.location, 3, "The compass is two UTF-16 code units")
+        XCTAssertEqual(legacy.precomposedStringWithCompatibilityMapping, canonical)
+        let literal = try SearchOptions().expression(canonical)
+        let found = literal.matches(in: text, range: full).map(\.range)
+        XCTAssertEqual(found, [first, second])
+        XCTAssertEqual(found.map { raw.substring(with: $0) }, [legacy, canonical])
+
+        let regex = SearchOptions(caseSensitive: true, wholeWord: false, regex: true)
+        let exact = try regex.expression(NSRegularExpression.escapedPattern(for: canonical))
+        XCTAssertEqual(exact.matches(in: text, range: full).map(\.range), [second])
+        let exactLegacy = try regex.expression(NSRegularExpression.escapedPattern(for: legacy))
+        XCTAssertEqual(exactLegacy.matches(in: text, range: full).map(\.range), [first])
+        // Literal CJK search must not expand unrelated Unicode compatibility characters.
+        let digit = try SearchOptions().expression("1")
+        XCTAssertNil(digit.firstMatch(in: "①", range: NSRange(location: 0, length: 1)))
     }
 
     @MainActor func testCommandSlashOpensAndReusesTheActualHelpPanel() throws {
