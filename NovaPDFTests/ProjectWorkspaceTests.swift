@@ -102,6 +102,145 @@ final class ProjectWorkspaceTests: XCTestCase {
         XCTAssertNil(preview.document)
     }
 
+    @MainActor func testTabSwitchKeepsCompletedThreadsAndFencesLateProviderUpdates() async throws {
+        let url = DocumentFixture.url()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DocumentFixture.write(to: url, pages: 2)
+        let pdf = makePDF()
+        defer { pdf.closeSession() }
+        let linked = try await pdf.project.attach(url)
+        let paused = ProviderGate()
+        defer { paused.release() }
+        let agent = AgentSession(pdf: pdf) { _, history, _, tools, update in
+            let turns = history.filter { $0.role == "user" }.map(\.content)
+            let prompt = try XCTUnwrap(turns.last)
+            if prompt == "paused root" {
+                XCTAssertEqual(turns, ["first root", "paused root"])
+                await paused.wait()
+                await update("obsolete stream", "obsolete thought")
+                await paused.markReturned()
+                return .assistant("obsolete final result", thinking: "", calls: [])
+            }
+            if prompt.hasPrefix("linked question") {
+                XCTAssertEqual(turns.count, 1)
+                XCTAssertFalse(history.contains { $0.content.contains("first root") })
+                XCTAssertEqual(tools?.map(\.function.name), [ToolSchema.workspaceSearch.function.name])
+                XCTAssertTrue(prompt.contains(linked.displayName))
+            }
+            if prompt == "root follow-up" { XCTAssertEqual(turns, ["first root", "root follow-up"]) }
+            await update("Completed", "")
+            return .assistant("Completed", thinking: "", calls: [])
+        }
+        let config = try APIConfiguration(base: "https://example.invalid", model: "fixture", key: "key")
+        agent.start("first root", config: config)
+        try await waitUntil { !agent.busy }
+        let primaryThread = agent.threadID
+        let primaryRows = agent.rows.map(\.id)
+        agent.start("paused root", config: config)
+        try await waitUntil { paused.entered }
+
+        pdf.switchProjectTab(linked.id)
+        XCTAssertFalse(agent.busy)
+        XCTAssertTrue(agent.rows.isEmpty)
+        XCTAssertEqual(agent.history.map(\.role), ["system"])
+        let linkedThread = agent.threadID
+        XCTAssertNotEqual(primaryThread, linkedThread)
+        agent.start("linked question", config: config)
+        try await waitUntil { !agent.busy }
+        let linkedRows = agent.rows.map(\.id)
+        paused.release()
+        try await waitUntil { paused.returned }
+        XCTAssertEqual(agent.rows.map(\.id), linkedRows)
+        XCTAssertFalse(agent.markdownTranscript().contains("obsolete"))
+
+        pdf.switchProjectTab(nil)
+        XCTAssertEqual(agent.threadID, primaryThread)
+        XCTAssertEqual(agent.rows.map(\.id), primaryRows)
+        XCTAssertTrue(agent.notice?.contains("已保留之前的对话") == true)
+        agent.start("root follow-up", config: config)
+        try await waitUntil { !agent.busy }
+        XCTAssertEqual(agent.rows.map(\.text), ["first root", "Completed", "root follow-up", "Completed"])
+
+        pdf.switchProjectTab(linked.id)
+        XCTAssertEqual(agent.threadID, linkedThread)
+        XCTAssertEqual(agent.rows.map(\.id), linkedRows)
+        pdf.project.remove(linked.id)
+        XCTAssertEqual(agent.threadID, primaryThread)
+        XCTAssertEqual(agent.rows.count, 4)
+        let reattached = try await pdf.project.attach(url)
+        pdf.switchProjectTab(reattached.id)
+        XCTAssertNotEqual(agent.threadID, linkedThread)
+        XCTAssertTrue(agent.rows.isEmpty)
+    }
+
+    @MainActor func testDeletingStoredThreadDoesNotResurrectQueuedSaveAcrossTabs() async throws {
+        let source = DocumentFixture.url(), linkedURL = DocumentFixture.url()
+        let database = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer {
+            for url in [source, linkedURL, database] { try? FileManager.default.removeItem(at: url) }
+        }
+        try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
+        try DocumentFixture.write(to: source, pages: 1)
+        try DocumentFixture.write(to: linkedURL, pages: 2)
+        let (document, lease) = try DocumentFileStore.open(source)
+        let pdf = PDFController(document: document, name: "Primary.pdf", undo: UndoManager(), lease: lease)
+        let store = WorkspaceStore(url: database.appendingPathComponent("chat.sqlite"))
+        pdf.session.workspaceStore = store
+        defer { pdf.closeSession() }
+        let linked = try await pdf.project.attach(linkedURL)
+        let agent = AgentSession(pdf: pdf) { _, _, _, _, update in
+            await update("stored response", "")
+            return .assistant("stored response", thinking: "", calls: [])
+        }
+        let config = try APIConfiguration(base: "https://example.invalid", model: "fixture", key: "key")
+        agent.start("stored root", config: config)
+        try await waitUntil { agent.storedChats.count == 1 }
+        let first = try XCTUnwrap(agent.storedChats.first)
+        let fingerprint = try DocumentFingerprint.file(lease.url)
+
+        pdf.switchProjectTab(linked.id)
+        agent.start("linked only", config: config)
+        try await waitUntil { !agent.busy }
+        let linkedRows = agent.rows.map(\.id)
+        pdf.switchProjectTab(nil)
+        XCTAssertEqual(agent.threadID, first.id)
+        agent.start("queued update", config: config)
+        try await waitUntil { !agent.busy }
+        await agent.deleteHistory(first)
+        XCTAssertTrue(agent.rows.isEmpty)
+        XCTAssertTrue(agent.storedChats.isEmpty)
+        let leftOnDisk = try await store.chats(document: fingerprint)
+        XCTAssertTrue(leftOnDisk.isEmpty)
+        agent.openHistory(first)
+        XCTAssertTrue(agent.rows.isEmpty)
+        XCTAssertEqual(agent.history.map(\.role), ["system"])
+        pdf.switchProjectTab(linked.id)
+        XCTAssertEqual(agent.rows.map(\.id), linkedRows)
+    }
+
+    @MainActor private func waitUntil(_ predicate: () -> Bool) async throws {
+        for _ in 0..<300 where !predicate() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(predicate(), "Timed out waiting for the agent.")
+    }
+
+    @MainActor private final class ProviderGate {
+        private var continuation: CheckedContinuation<Void, Never>?
+        private(set) var entered = false
+        private(set) var returned = false
+
+        func wait() async {
+            entered = true
+            await withCheckedContinuation { continuation = $0 }
+        }
+
+        func release() {
+            continuation?.resume()
+            continuation = nil
+        }
+
+        func markReturned() { returned = true }
+    }
+
     @MainActor func testLinkedQuoteCannotRevealCoveredText() throws {
         let pdf = makePDF()
         let page = try pdf.page(1)

@@ -375,6 +375,7 @@ struct PrivacyScanReport: Sendable {
         let rectangles: [CGRect]
     }
 
+    let id = UUID()
     let documentID: UUID
     let scannedPages: Int
     let failedPages: [Int]
@@ -411,12 +412,12 @@ struct PrivacyScanReport: Sendable {
         return !markers.contains { queued.contains($0.proposalID) } && hasAcceptedMarkers(in: pdf)
     }
 
-    @MainActor func exportAcceptedCopy(in pdf: PDFController) {
+    @MainActor func exportAcceptedCopy(in pdf: PDFController, validating: @escaping @MainActor () -> Bool = { true }) {
         guard canExport(in: pdf) else {
             pdf.error = "请先完成这批脱敏建议的审阅，并至少采纳一处标记。"
             return
         }
-        pdf.exportRedactedCopy(validating: { canExport(in: pdf) })
+        pdf.exportRedactedCopy(validating: { validating() && canExport(in: pdf) })
     }
 
     private static func pageBag(_ pages: [Int]) -> String {

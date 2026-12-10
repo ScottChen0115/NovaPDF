@@ -22,7 +22,36 @@ struct MessageRow: Identifiable {
     var input = ""
     var mentions = [WorkspaceMention]()
     private(set) var privacyPlaybookReport: PrivacyScanReport?
+    @MainActor private struct Conversation {
+        var rows = [MessageRow]()
+        // Only row IDs minted by the structured privacy workflow may survive.
+        // Never inspect strings, model text, or a report-like prefix for safety.
+        var privacyRows = [UUID: MessageRow]()
+        var history = [AgentSession.systemPrompt]
+        var threadID = UUID()
+        var notice: String?
+        var report: PrivacyScanReport?
+        var connection: (LLMProviderKind, URL, String)?
+        var input = ""
+        var mentions = [WorkspaceMention]()
+
+        mutating func isolate() {
+            rows = rows.compactMap { privacyRows[$0.id] }
+            history = [AgentSession.systemPrompt]
+            connection = nil
+            input = ""
+            mentions = []
+            notice = "已新增脱敏区域 · 此前模型上下文已自动隔离清空。"
+        }
+    }
+    @ObservationIgnored private var conversations = [UUID?: Conversation]()
     @ObservationIgnored private var conversationActiveID: UUID?
+    @ObservationIgnored private var privacyRows = [UUID: MessageRow]()
+    private(set) var protectionGeneration = UUID()
+    @ObservationIgnored private var tabGeneration = UUID()
+    @ObservationIgnored private var runID: UUID?
+    @ObservationIgnored private var checkpoint: Conversation?
+    @ObservationIgnored private var deletedChats = Set<UUID>()
     var deep = false
     var busy = false
     var liveAction = ""
@@ -42,54 +71,135 @@ struct MessageRow: Identifiable {
     init(pdf: PDFController, completion: @escaping Completion = DeepSeekService.stream) {
         self.pdf = pdf
         self.completion = completion
-        // A prior model/tool turn may contain a literal which has just become
-        // protected, including in thought or JPEG blocks. Drop the entire old
-        // request chain rather than guessing where that information appears.
-        pdf.session.onProtectionChanged = { [weak self] in
-            guard let self else { return }
-            self.saveTask?.cancel()
-            self.storedChats = []
-            let exportAuthorization = self.privacyPlaybookReport
-            self.reset()
-            // The report contains opaque IDs and coordinates only. Preserve just
-            // that export eligibility; never restore any pre-redaction messages.
-            self.privacyPlaybookReport = exportAuthorization
+        conversationActiveID = pdf.project.activeDocumentID
+        pdf.session.onProtectionChanged = { [weak self] in self?.isolateForProtection() }
+        pdf.project.didSwitchTab = { [weak self] id in self?.switchTab(to: id) }
+        pdf.project.didRemoveTab = { [weak self] id in self?.removeTab(id) }
+        pdf.project.didClose = { [weak self] in self?.close() }
+    }
+
+    private func snapshot() -> Conversation {
+        .init(rows: rows, privacyRows: privacyRows, history: history, threadID: threadID, notice: notice,
+              report: privacyPlaybookReport, connection: connection, input: input, mentions: mentions)
+    }
+
+    private func restore(_ state: Conversation) {
+        rows = state.rows
+        privacyRows = state.privacyRows
+        history = state.history
+        threadID = state.threadID
+        notice = state.notice
+        privacyPlaybookReport = state.report
+        connection = state.connection
+        input = state.input
+        mentions = state.mentions
+    }
+
+    private func switchTab(to id: UUID?) {
+        guard conversationActiveID != id else { return }
+        // An unfinished turn may have an outstanding tool call or partial
+        // provider output. Preserve the last complete turn, not half a request.
+        var parked = checkpoint ?? snapshot()
+        if checkpoint != nil { parked.notice = "已停止未完成的回复 · 已保留之前的对话。" }
+        conversations[conversationActiveID] = parked
+        invalidateRun()
+        tabGeneration = UUID()
+        conversationActiveID = id
+        restore(conversations.removeValue(forKey: id) ?? Conversation())
+    }
+
+    private func removeTab(_ id: UUID) {
+        conversations.removeValue(forKey: id)
+        if var checkpoint {
+            // A run on another tab may have been jointly searching this source.
+            invalidateRun()
+            checkpoint.notice = "关联文档已移除 · 已停止未完成的回复。"
+            restore(checkpoint)
         }
+    }
+
+    private func isolateForProtection() {
+        protectionGeneration = UUID()
+        saveTask?.cancel()
+        storedChats = []
+        invalidateRun()
+        // All tabs may previously have asked about the root via explicit @
+        // references. Forget their model contexts and all unproven UI artifacts.
+        for key in Array(conversations.keys) { conversations[key]?.isolate() }
+        var visible = snapshot()
+        visible.isolate()
+        restore(visible)
+    }
+
+    private func close() {
+        protectionGeneration = UUID()
+        invalidateRun()
+        saveTask?.cancel()
+        storedChats = []
+        conversations.removeAll()
+        restore(Conversation())
+    }
+
+    private func beginRun() -> UUID {
+        checkpoint = snapshot()
+        let id = UUID()
+        runID = id
+        busy = true
+        notice = nil
+        return id
+    }
+
+    private func invalidateRun() {
+        runner?.cancel()
+        finishRun()
+    }
+
+    private func finishRun() {
+        runID = nil
+        checkpoint = nil
+        busy = false
+        liveAction = ""
+        runner = nil
+        decide(false)
+    }
+
+    private func isCurrentRun(_ id: UUID, source: UUID?) -> Bool {
+        runID == id && !pdf.sessionClosed && pdf.project.activeDocumentID == source
     }
 
     func startPlaybook(_ request: DomainPlaybookRequest, configuration: APIConfiguration? = nil) {
         guard !busy, !pdf.sessionClosed else { return }
         let available = configuration ?? (request.useModel ? (try? APISettings.current()) : nil)
         let source = pdf.project.activeDocumentID
-        if conversationActiveID != source {
-            reset()
-            conversationActiveID = source
-        }
-        let runThread = threadID
+        let id = beginRun()
         let title = request.kind.rawValue + (request.kind == .contract ? " · " + request.stance.rawValue : "")
-        rows.append(.init(isUser: true, text: title))
-        notice = nil
+        let titleRow = MessageRow(isUser: true, text: title)
+        rows.append(titleRow)
         liveAction = "正在执行：\(title)…"
-        busy = true
         runner = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                self.busy = false
-                self.liveAction = ""
-                self.runner = nil
-            }
+            guard let self, self.isCurrentRun(id, source: source) else { return }
+            defer { if self.isCurrentRun(id, source: source) { self.finishRun() } }
             do {
+                try Task.checkCancellation()
                 let report = try await DomainPlaybooks(agent: self).run(request, configuration: available)
                 try Task.checkCancellation()
-                guard self.threadID == runThread, self.pdf.project.activeDocumentID == source else {
-                    throw WorkspaceError("活动文档已切换，未显示旧工作流结果。")
+                guard self.isCurrentRun(id, source: source) else { return }
+                if request.kind == .privacy, source == nil, let privacy = report.privacy,
+                   privacy.documentID == self.pdf.session.id {
+                    // Derive the trusted row from the typed artifact, never from
+                    // arbitrary workflow/model markdown, actions, or citations.
+                    let row = MessageRow(isUser: false, text: privacy.summary)
+                    self.privacyPlaybookReport = privacy
+                    self.rows.append(row)
+                    self.privacyRows[titleRow.id] = titleRow
+                    self.privacyRows[row.id] = row
+                } else {
+                    let sourceName = source.flatMap { WorkspaceSourceLabels(pdf: self.pdf).label(for: $0)?.name }
+                    self.rows.append(.init(isUser: false, text: report.markdown, actions: report.actions, sourceName: sourceName))
+                    if source == nil { self.saveHistory() }
                 }
-                if let privacy = report.privacy { self.privacyPlaybookReport = privacy }
-                let sourceName = source.flatMap { WorkspaceSourceLabels(pdf: self.pdf).label(for: $0)?.name }
-                self.rows.append(.init(isUser: false, text: report.markdown, actions: report.actions, sourceName: sourceName))
-                if source == nil && request.kind != .privacy { self.saveHistory() }
             } catch {
-                guard self.threadID == runThread else { return }
+                guard self.isCurrentRun(id, source: source) else { return }
                 self.notice = Task.isCancelled ? "工作流已停止。" : error.localizedDescription
             }
         }
@@ -114,14 +224,9 @@ struct MessageRow: Identifiable {
         } catch { notice = error.localizedDescription }
     }
     func start(_ prompt: String, config: APIConfiguration, mentions: [WorkspaceMention] = []) {
-        guard !busy else { return }
+        guard !busy, !pdf.sessionClosed else { return }
         let activeID = pdf.project.activeDocumentID
-        if conversationActiveID != activeID {
-            // Switching between root and a read-only document is a new context.
-            // Never attach old hidden-root excerpts to a linked-source request.
-            reset()
-            conversationActiveID = activeID
-        }
+        let id = beginRun()
         if let (provider, _, _) = connection, provider != config.provider {
             // Strip provider-specific opaque thinking/signature blocks so the conversation
             // can continue seamlessly across providers without protocol errors.
@@ -133,8 +238,6 @@ struct MessageRow: Identifiable {
         connection = (config.provider, config.endpoint, config.model)
         if !config.key.isEmpty { credentialValues.insert(config.key) }
         let thinking = deep
-        notice = nil
-        busy = true
         input = ""
         // Retain exact reasoning for tool replay while leaving completed text-only turns compact.
         for i in history.indices where history[i].role == "assistant" {
@@ -143,20 +246,12 @@ struct MessageRow: Identifiable {
         rows.append(.init(isUser: true, text: prompt))
         history.append(.init(role: "user", content: prompt))
         runner = Task { [weak self] in
-            await self?.run(config, thinking: thinking, activeID: activeID, mentions: mentions, prompt: prompt)
+            await self?.run(config, thinking: thinking, activeID: activeID, mentions: mentions, prompt: prompt, id: id)
         }
     }
     func reset() {
-        stop()
-        connection = nil
-        threadID = UUID()
-        rows = []
-        mentions.removeAll()
-        privacyPlaybookReport = nil
-        history = [Self.systemPrompt]
-        notice = nil
-        pendingApproval = nil
-        liveAction = ""
+        invalidateRun()
+        restore(Conversation())
     }
     func stop() { runner?.cancel(); decide(false) }
     func decide(_ approved: Bool) {
@@ -171,24 +266,26 @@ struct MessageRow: Identifiable {
         pdf.inspectorVisible = true
         return await withCheckedContinuation { approval = $0 }
     }
-    private func run(_ config: APIConfiguration, thinking: Bool, activeID: UUID?, mentions: [WorkspaceMention], prompt: String) async {
-        let runThread = threadID
+    private func run(_ config: APIConfiguration, thinking: Bool, activeID: UUID?, mentions: [WorkspaceMention],
+                     prompt: String, id: UUID) async {
+        guard isCurrentRun(id, source: activeID) else { return }
         let userMessage = history.count - 1
         defer {
-            busy = false; liveAction = ""; runner = nil; decide(false)
-            if runThread == threadID, history.indices.contains(userMessage), history[userMessage].role == "user" {
-                // Resolved snippets are ephemeral for this turn, not included in
-                // the stored chat, nor replayed beyond the authorized scope.
-                history[userMessage].content = prompt
+            if isCurrentRun(id, source: activeID) {
+                if history.indices.contains(userMessage), history[userMessage].role == "user" {
+                    // Raw resolved snippets are only attached to the authorized turn.
+                    history[userMessage].content = prompt
+                }
+                if activeID == nil, !Task.isCancelled { saveHistory() }
+                finishRun()
             }
-            if runThread == threadID, activeID == nil, !Task.isCancelled { saveHistory() }
         }
         let permitted: Set<UUID?>? = activeID == nil ? nil : Set([activeID] + mentions.map(\.documentID))
         let executor = PDFToolExecutor(pdf: pdf, configuration: config, workspaceScope: permitted, approval: confirm)
         let schemas: [ToolSchema] = activeID == nil ? ToolSchema.available(for: config) : [.workspaceSearch]
         func validate() throws {
             try Task.checkCancellation()
-            guard runThread == threadID, activeID == pdf.project.activeDocumentID else {
+            guard isCurrentRun(id, source: activeID) else {
                 throw WorkspaceError("活动文档已切换，请发送新的请求。")
             }
         }
@@ -209,7 +306,8 @@ struct MessageRow: Identifiable {
                 let row = rows.count - 1
                 let message = try await completion(config, ContextBudget.compact(history), thinking,
                     round < 10 ? schemas : nil) { [weak self] text, thought in
-                        guard let self, !Task.isCancelled, self.rows.indices.contains(row) else { return }
+                        guard let self, !Task.isCancelled, self.isCurrentRun(id, source: activeID),
+                              self.rows.indices.contains(row) else { return }
                         self.rows[row].text += text
                         self.rows[row].thinking += thought
                     }
@@ -222,9 +320,10 @@ struct MessageRow: Identifiable {
                         guard round < 10 else { throw WorkspaceError("已达到工具调用上限。") }
                         liveAction = Self.activity(call)
                         await Task.yield()
+                        try validate()
                         let result = try await executor.execute(call)
                         try validate()
-                        guard runThread == threadID, rows.indices.contains(row) else { throw CancellationError() }
+                        guard rows.indices.contains(row) else { throw CancellationError() }
                         rows[row].actions.append(result.pill)
                         let content = ContextBudget.toolText(result.content, page: result.pill.page.flatMap(pdf.number(of:)))
                         history.append(.init(role: "tool", content: content, tool_call_id: call.id, jpeg: result.jpeg))
@@ -233,8 +332,8 @@ struct MessageRow: Identifiable {
                             for index in images.dropLast(2) { history[index].jpeg = nil }
                         }
                     } catch {
+                        guard isCurrentRun(id, source: activeID) else { throw CancellationError() }
                         if Task.isCancelled {
-                            guard runThread == threadID else { throw CancellationError() }
                             for skipped in calls[index...] {
                                 history.append(.init(role: "tool", content: "Cancelled by user.", tool_call_id: skipped.id))
                             }
@@ -247,37 +346,51 @@ struct MessageRow: Identifiable {
                 }
             }
             notice = "已达到十轮工具调用上限。"
-        } catch { notice = Task.isCancelled ? "已停止。" : error.localizedDescription }
+        } catch {
+            guard isCurrentRun(id, source: activeID) else { return }
+            notice = Task.isCancelled ? "已停止。" : error.localizedDescription
+        }
         if let last = rows.last, !last.isUser, last.text.isEmpty, last.thinking.isEmpty, last.actions.isEmpty { rows.removeLast() }
     }
     func refreshHistory() async {
-        guard pdf.project.activeDocumentID == nil else { storedChats = []; return }
-        let document = await pdf.session.chatDocument()
-        guard let document, !pdf.session.sensitiveEdits else { storedChats = []; return }
+        guard pdf.project.activeDocumentID == nil, !pdf.sessionClosed, !pdf.session.sensitiveEdits else { return }
+        let protection = protectionGeneration, tab = tabGeneration
+        guard let document = await pdf.session.chatDocument() else { return }
         let chats = (try? await pdf.session.workspaceStore.chats(document: document)) ?? []
-        if !pdf.session.sensitiveEdits { storedChats = chats }
+        guard protectionGeneration == protection, tabGeneration == tab, !pdf.sessionClosed,
+              !pdf.session.sensitiveEdits else { return }
+        storedChats = chats.filter { !deletedChats.contains($0.id) }
     }
 
     func openHistory(_ chat: WorkspaceChat) {
-        guard !busy, !pdf.session.sensitiveEdits, pdf.project.activeDocumentID == nil else { return }
+        guard !busy, !pdf.sessionClosed, !pdf.session.sensitiveEdits, pdf.project.activeDocumentID == nil,
+              !deletedChats.contains(chat.id), let stored = storedChats.first(where: { $0.id == chat.id }) else { return }
         reset()
-        conversationActiveID = nil
-        threadID = chat.id
-        rows = chat.turns.map { MessageRow(isUser: $0.user, text: $0.text) }
-        history += chat.turns.map { ChatMessage(role: $0.user ? "user" : "assistant", content: $0.text) }
+        threadID = stored.id
+        rows = stored.turns.map { MessageRow(isUser: $0.user, text: $0.text) }
+        history += stored.turns.map { ChatMessage(role: $0.user ? "user" : "assistant", content: $0.text) }
     }
 
     func deleteHistory(_ chat: WorkspaceChat) async {
-        guard !busy, pdf.project.activeDocumentID == nil,
+        guard !busy, !pdf.sessionClosed, !pdf.session.sensitiveEdits, pdf.project.activeDocumentID == nil,
+              storedChats.contains(where: { $0.id == chat.id }), deletedChats.insert(chat.id).inserted else { return }
+        let protection = protectionGeneration, tab = tabGeneration
+        let previous = saveTask
+        storedChats.removeAll { $0.id == chat.id }
+        if chat.id == threadID { reset() }
+        // Mark synchronously, then wait for any actor write already enqueued.
+        // A later write cannot resurrect this thread from a stale snapshot.
+        _ = await previous?.value
+        guard protectionGeneration == protection, !pdf.session.sensitiveEdits,
               let document = await pdf.session.chatDocument() else { return }
-        if chat.id == threadID {
-            saveTask?.cancel()
-            reset()
-        }
         do {
             try await pdf.session.workspaceStore.removeChat(chat.id, document: document)
             await refreshHistory()
-        } catch { notice = error.localizedDescription }
+        } catch {
+            deletedChats.remove(chat.id)
+            if protectionGeneration == protection, tabGeneration == tab { notice = error.localizedDescription }
+            await refreshHistory()
+        }
     }
 
     private func saveHistory() {
@@ -285,6 +398,7 @@ struct MessageRow: Identifiable {
         // prompt internals and image payloads are deliberately not serializable here.
         guard !pdf.session.sensitiveEdits, !pdf.document.isEncrypted, pdf.session.lease != nil else { return }
         let words = rows.compactMap { row -> WorkspaceChatTurn? in
+            guard privacyRows[row.id] == nil else { return nil }
             var text = row.text
             for key in credentialValues { text = text.replacingOccurrences(of: key, with: "[已脱敏]") }
             text = text.replacingOccurrences(of: #"(?i)\b(?:sk|api[-_]?key)[-_:= ]+[0-9a-z_-]{8,}"#,
@@ -299,18 +413,24 @@ struct MessageRow: Identifiable {
         let store = session.workspaceStore
         let filename = pdf.name
         let pageCount = pdf.count
+        let protection = protectionGeneration
         let previous = saveTask
         saveTask = Task { [weak self] in
             let generation = await store.generation()
             _ = await previous?.value
-            guard !Task.isCancelled, let fingerprint = await session.chatDocument(), !session.sensitiveEdits else { return }
+            guard let self else { return }
+            func maySave() -> Bool {
+                !Task.isCancelled && self.protectionGeneration == protection && !session.sensitiveEdits
+                    && !self.deletedChats.contains(chat.id)
+            }
+            guard maySave(), let fingerprint = await session.chatDocument(), maySave() else { return }
             do {
                 try await store.register(fingerprint, name: filename, pageCount: pageCount, generation: generation)
-                guard !Task.isCancelled, !session.sensitiveEdits else { return }
+                guard maySave() else { return }
                 try await store.storeChat(chat, document: fingerprint, generation: generation)
-                await self?.refreshHistory()
+                await self.refreshHistory()
             } catch {
-                if self?.threadID == chat.id, self?.notice == nil { self?.notice = "未能保存本地对话。" }
+                if maySave(), self.threadID == chat.id, self.notice == nil { self.notice = "未能保存本地对话。" }
             }
         }
     }
@@ -335,6 +455,25 @@ struct MessageRow: Identifiable {
 
 
 extension AgentSession {
+    struct TranscriptScope: Hashable {
+        fileprivate let protection: UUID
+        fileprivate let tab: UUID
+        fileprivate let thread: UUID
+    }
+
+    var transcriptScope: TranscriptScope {
+        .init(protection: protectionGeneration, tab: tabGeneration, thread: threadID)
+    }
+
+    func exportPrivacyCopy() {
+        guard let report = privacyPlaybookReport else { return }
+        let scope = transcriptScope
+        report.exportAcceptedCopy(in: pdf, validating: { [weak self] in
+            guard let self else { return false }
+            return self.transcriptScope == scope && self.privacyPlaybookReport?.id == report.id
+        })
+    }
+
     func markdownTranscript() -> String {
         var parts = ["# NovaPDF 文档对话"]
         for row in rows {

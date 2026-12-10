@@ -57,6 +57,81 @@ final class RedactionTests: XCTestCase {
         XCTAssertEqual(agent.history.map(\.role), ["system"])
     }
 
+    @MainActor func testRedactionQuarantinesStoredHistoryAndLinkedTabContext() async throws {
+        let source = DocumentFixture.url(), linkedURL = DocumentFixture.url()
+        let database = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer {
+            for url in [source, linkedURL, database] { try? FileManager.default.removeItem(at: url) }
+        }
+        try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
+        try XCTUnwrap(try makeSensitiveFixture().dataRepresentation()).write(to: source)
+        try DocumentFixture.write(to: linkedURL, pages: 1)
+        let (document, lease) = try DocumentFileStore.open(source)
+        let pdf = PDFController(document: document, name: "Private.pdf", undo: UndoManager(), lease: lease)
+        let store = WorkspaceStore(url: database.appendingPathComponent("chat.sqlite"))
+        pdf.session.workspaceStore = store
+        defer { pdf.closeSession() }
+
+        let linked = try await pdf.project.attach(linkedURL)
+        let secret = "CONFIDENTIAL_SECRET_9981"
+        let config = try APIConfiguration(base: "https://example.invalid", model: "fixture", key: "key")
+        let agent = AgentSession(pdf: pdf) { _, history, _, _, update in
+            let prompt = try XCTUnwrap(history.last?.content)
+            if prompt.hasPrefix("After protection") {
+                XCTAssertEqual(history.map(\.role), ["system", "user"])
+                XCTAssertFalse(history.contains { $0.content.contains(secret) || $0.jpeg != nil })
+                XCTAssertTrue(prompt.contains("Private.pdf")) // Explicit reference still authorized.
+                await update("Sanitized joint result", "")
+                return .assistant("Sanitized joint result", thinking: "", calls: [])
+            }
+            if prompt.hasPrefix("Before protection") { XCTAssertTrue(prompt.contains(secret)) }
+            await update(secret, "Before: " + secret)
+            return .assistant(secret, thinking: secret, calls: [])
+        }
+        let root = WorkspaceMention(documentID: nil, scope: .pages(1...1), title: "Private.pdf · p.1")
+        agent.start("Primary conversation", config: config)
+        try await waitForRedactionTest { agent.storedChats.count == 1 }
+        let old = try XCTUnwrap(agent.storedChats.first)
+        XCTAssertTrue(old.turns.contains { $0.text.contains(secret) })
+
+        pdf.switchProjectTab(linked.id)
+        agent.start("Before protection", config: config, mentions: [root])
+        try await waitForRedactionTest { !agent.busy }
+        let linkedThread = agent.threadID
+        XCTAssertTrue(agent.rows.contains { $0.text.contains(secret) })
+        agent.input = secret
+
+        pdf.switchProjectTab(nil)
+        XCTAssertEqual(try pdf.markRedactions(matching: secret), 1)
+        XCTAssertTrue(agent.storedChats.isEmpty)
+        XCTAssertTrue(agent.rows.isEmpty)
+        let fingerprint = try DocumentFingerprint.file(lease.url)
+        var remaining = try await store.chats(document: fingerprint)
+        for _ in 0..<300 where !remaining.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+            remaining = try await store.chats(document: fingerprint)
+        }
+        XCTAssertTrue(remaining.isEmpty)
+        await agent.refreshHistory()
+        agent.openHistory(old)
+        XCTAssertTrue(agent.rows.isEmpty)
+
+        pdf.switchProjectTab(linked.id)
+        XCTAssertEqual(agent.threadID, linkedThread)
+        XCTAssertTrue(agent.input.isEmpty)
+        XCTAssertTrue(agent.rows.isEmpty)
+        XCTAssertEqual(agent.history.map(\.role), ["system"])
+        XCTAssertTrue(agent.notice?.contains("已自动隔离清空") == true)
+        agent.start("After protection", config: config, mentions: [root])
+        try await waitForRedactionTest { !agent.busy }
+        XCTAssertEqual(agent.rows.last?.text, "Sanitized joint result")
+    }
+
+    @MainActor private func waitForRedactionTest(_ predicate: () -> Bool) async throws {
+        for _ in 0..<300 where !predicate() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(predicate(), "Timed out waiting for chat state.")
+    }
+
     @MainActor func testCoveredFreeTextCannotReappearInKnowledge() throws {
         let pdf = PDFController(document: try makeSensitiveFixture(), name: "test.pdf", undo: UndoManager())
         defer { pdf.closeSession() }

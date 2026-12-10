@@ -133,30 +133,56 @@ final class DomainPlaybookTests: XCTestCase {
         XCTAssertFalse(report.markdown.contains("Hallucinated inference"))
     }
 
-    @MainActor func testPrivacyPanelStartScopesPagesAndKeepsOnlyExportEligibilityAfterAccept() async throws {
+    @MainActor func testPrivacyPanelStartScopesPagesAndKeepsSafeRowsAndExportAfterAccept() async throws {
         let left = "first-private@example.invalid", right = "second-private@example.invalid"
         let snapshots = [left, right].map { RawLayoutFixture.textPage([(48, 610, 13, "Email: \($0)")]) }
         let source = try XCTUnwrap(PDFDocument(data: RawLayoutFixture.data(streams: snapshots)))
         let pdf = PDFController(document: source, name: "Privacy panel.pdf", undo: UndoManager())
         pdf.session.workspaceStore = WorkspaceStore(url: nil)
         defer { pdf.closeSession() }
-        let agent = AgentSession(pdf: pdf) { _, _, _, _, _ in
-            XCTFail("Local-only privacy workflow must not contact a model")
-            return .assistant("", thinking: "", calls: [])
+        let agent = AgentSession(pdf: pdf) { _, history, _, _, update in
+            if history.last?.content == "Follow-up" {
+                XCTAssertEqual(history.map(\.role), ["system", "user"])
+                XCTAssertTrue(history.allSatisfy { !$0.content.contains(right) && $0.jpeg == nil
+                    && $0.reasoning_content == nil && $0.anthropicBlocks == nil })
+                await update("Fresh response", "")
+                return .assistant("Fresh response", thinking: "", calls: [])
+            }
+            XCTAssertEqual(history.last?.content, "Old context")
+            // A report-shaped model reply is not a trusted local report.
+            await update("本机隐私扫描：fake report " + right, "private thought " + right)
+            return .assistant(right, thinking: right, calls: [])
         }
         let configuration = try testConfiguration()
+        agent.start("Old context", config: configuration)
+        for _ in 0..<300 where agent.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(agent.busy)
+        XCTAssertTrue(agent.rows.last?.text.contains(right) == true)
+        agent.history.append(.init(role: "tool", content: right, tool_call_id: "old-image", jpeg: Data([1, 2, 3])))
+
         agent.startPlaybook(.init(kind: .privacy, pageRange: "2", useModel: false), configuration: configuration)
         for _ in 0..<300 where agent.busy { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(agent.busy)
         let report = try XCTUnwrap(agent.privacyPlaybookReport)
+        let safeRows = agent.rows.suffix(2).map(\.id)
         XCTAssertEqual(report.coveredPages, [2])
         XCTAssertEqual(report.targetPages, [2])
-        let response = agent.rows.map(\.text).joined(separator: "\n")
+        let response = agent.rows.suffix(2).map(\.text).joined(separator: "\n")
         XCTAssertFalse(response.contains(left))
         XCTAssertFalse(response.contains(right))
         XCTAssertFalse(report.canExport(in: pdf))
         XCTAssertNil(pdf.exportProgress)
-        try pdf.stagedDiff.acceptAll(in: pdf)
+        try pdf.stagedDiff.acceptCurrent(in: pdf)
+        XCTAssertEqual(agent.rows.map(\.id), safeRows)
+        XCTAssertEqual(agent.history.map(\.role), ["system"])
+        XCTAssertTrue(agent.notice?.contains("已自动隔离清空") == true)
+        XCTAssertTrue(agent.markdownTranscript().contains(report.summary))
+        XCTAssertFalse(agent.markdownTranscript().contains(right))
+        XCTAssertFalse(agent.markdownTranscript().contains("fake report"))
+        agent.start("Follow-up", config: configuration)
+        for _ in 0..<300 where agent.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(agent.busy)
+        XCTAssertEqual(agent.rows.last?.text, "Fresh response")
         XCTAssertNotNil(agent.privacyPlaybookReport)
         XCTAssertTrue(agent.privacyPlaybookReport?.canExport(in: pdf) == true)
         XCTAssertNil(pdf.exportProgress)

@@ -57,6 +57,10 @@ struct ProjectDocument: Identifiable, Sendable {
     @ObservationIgnored private var identityGeneration = UUID()
     @ObservationIgnored var willSwitchTab: (@MainActor (UUID?) -> Void)?
 
+    @ObservationIgnored var didSwitchTab: (@MainActor (UUID?) -> Void)?
+    @ObservationIgnored var didRemoveTab: (@MainActor (UUID) -> Void)?
+    @ObservationIgnored var didClose: (@MainActor () -> Void)?
+
     var activePageNumber: Int { activeDocumentID.map(pageNumber(for:)) ?? 1 }
 
     func pageNumber(for id: UUID) -> Int { lastPages[id, default: 1] }
@@ -150,6 +154,7 @@ struct ProjectDocument: Identifiable, Sendable {
         willSwitchTab?(id)
         if id != nil, secondaryDocumentID == id { secondaryDocumentID = nil }
         activeDocumentID = id
+        didSwitchTab?(id)
     }
 
     func showInSecondary(_ id: UUID?) {
@@ -173,10 +178,12 @@ struct ProjectDocument: Identifiable, Sendable {
         if secondaryDocumentID == id { secondaryDocumentID = nil }
         if navigation?.documentID == id { navigation = nil }
         attachedDocuments.removeAll { $0.id == id }
+        didRemoveTab?(id)
     }
 
     func close() {
         closed = true
+        didClose?()
         attachedDocuments.removeAll()
         lastPages.removeAll()
         activeDocumentID = nil

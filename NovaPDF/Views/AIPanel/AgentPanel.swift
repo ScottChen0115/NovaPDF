@@ -51,10 +51,11 @@ struct AgentPanel: View {
                         }
                         .foregroundStyle(.secondary)
                     }
-                    .menuStyle(.borderlessButton).fixedSize()
+                    .menuStyle(.borderlessButton)
                     .disabled(agent.busy)
+                    .help(model)
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 HStack(spacing: 2) {
                     Menu {
                         ForEach(DomainPlaybook.allCases) { playbook in
@@ -92,7 +93,7 @@ struct AgentPanel: View {
                     IconButton("square.and.arrow.up", "导出对话为 Markdown") { export() }.disabled(agent.rows.isEmpty)
                     IconButton("gearshape", "连接设置") { (NSApp.delegate as? ApplicationDelegate)?.showSettings() }
                     IconButton("sidebar.right", "收起助手") { agent.pdf.togglePanel(assistant: true) }
-                }
+                }.fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 14).padding(.vertical, 11)
             hairline
@@ -130,7 +131,10 @@ struct AgentPanel: View {
                             ForEach(agent.rows) { row in MessageView(row: row, agent: agent).id(row.id) }
                             Color.clear.frame(height: 1).id("end")
                         }.padding(.horizontal, 14).padding(.vertical, 16)
-                    }.onChange(of: agent.rows.last?.text) { _, _ in if isPinned { proxy.scrollTo("end", anchor: .bottom) } }
+                    }
+                    .id(agent.threadID)
+                    .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+                    .onChange(of: agent.rows.last?.text) { _, _ in if isPinned { proxy.scrollTo("end", anchor: .bottom) } }
                     .onChange(of: agent.rows.last?.actions.count) { _, _ in if isPinned { proxy.scrollTo("end", anchor: .bottom) } }
                     .contextMenu { Toggle("跟随回复", isOn: $isPinned) }
                 }
@@ -141,7 +145,7 @@ struct AgentPanel: View {
                     Image(systemName: "eye.slash")
                     Text("仅导出已采纳的脱敏标记").font(.caption)
                     Spacer()
-                    Button("导出真脱敏副本…") { report.exportAcceptedCopy(in: agent.pdf) }
+                    Button("导出真脱敏副本…") { agent.exportPrivacyCopy() }
                         .buttonStyle(.borderedProminent).controlSize(.small)
                 }.padding(.horizontal, 14).padding(.vertical, 8)
             }
@@ -200,13 +204,17 @@ struct AgentPanel: View {
                     .background(DesignTokens.accentPrimary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(DesignTokens.accentPrimary.opacity(0.14), lineWidth: 0.5))
                 }
-                HStack(spacing: 6) {
-                    ForEach(["总结全文", "高亮核心数据", "逐页批注审阅"], id: \.self) { prompt in
-                        QuickPromptChip(title: prompt) { agent.send(prompt) }
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(["总结全文", "高亮核心数据", "逐页批注审阅"], id: \.self) { prompt in
+                            QuickPromptChip(title: prompt) { agent.send(prompt) }
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
-                }.disabled(agent.busy)
+                    .padding(1) // Leave room for the chip strokes at the scroll edges.
+                }.scrollIndicators(.hidden).disabled(agent.busy)
                 VStack(alignment: .leading, spacing: 8) {
-                    WorkspaceComposer(agent: agent)
+                    WorkspaceComposer(agent: agent).id(agent.transcriptScope)
                     HStack(spacing: 8) {
                         HStack(spacing: 2) {
                             ForEach([false, true], id: \.self) { deep in
@@ -247,13 +255,18 @@ struct AgentPanel: View {
             }
             .padding(14)
         }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial)
         .sheet(item: $launchPlaybook) { choice in
             PlaybookLaunchPane(choice: choice, usesWorkspace: !agent.pdf.project.documents.isEmpty) { request in
                 agent.startPlaybook(request)
             }
         }
-        .task { await agent.refreshHistory() }
+        .onChange(of: agent.threadID) { _, _ in
+            isPinned = true
+            launchPlaybook = nil
+        }
+        .task(id: agent.pdf.project.activeDocumentID) { await agent.refreshHistory() }
         .onReceive(NotificationCenter.default.publisher(for: .workspaceCacheCleared)) { _ in
             Task { await agent.refreshHistory() }
         }
@@ -267,10 +280,12 @@ struct AgentPanel: View {
     }
 
     private func export() {
+        let scope = agent.transcriptScope
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
         panel.nameFieldStringValue = "NovaPDF 对话.md"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard agent.transcriptScope == scope, !agent.pdf.sessionClosed else { return }
         do { try agent.markdownTranscript().write(to: url, atomically: true, encoding: .utf8) }
         catch { agent.notice = error.localizedDescription }
     }
