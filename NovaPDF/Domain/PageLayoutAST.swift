@@ -333,17 +333,24 @@ enum PageLayoutAnalyzer {
             current = current.union(box)
         }
         if !current.isNull { groups.append(current) }
-        return groups.compactMap { box in
+        return groups.enumerated().compactMap { index, box in
             let native = box.applying(geometry.visualToPage).standardized
-            let query = native.insetBy(dx: -0.55, dy: -0.40).intersection(geometry.crop)
+            let query = native.insetBy(dx: -1, dy: -1).intersection(geometry.crop)
             guard !query.isEmpty, !covers.contains(where: { $0.rect.intersects(query) }),
                   let selection = page.selection(for: query) else { return nil }
             let selectionBounds = selection.bounds(for: page).standardized
-            // Rectangle selection may snap to neighbors. Never accept a snapped
-            // selection that extends outside the recovered cell or crop.
-            guard geometry.crop.contains(selectionBounds),
-                  query.insetBy(dx: -1.5, dy: -2).contains(selectionBounds),
-                  !covers.contains(where: { $0.rect.intersects(selectionBounds) }),
+            guard geometry.crop.contains(selectionBounds), let selectedBox = visible(selectionBounds, geometry: geometry),
+                  !covers.contains(where: { $0.rect.intersects(selectionBounds) }) else { return nil }
+            let size = geometry.displayedSize
+            let lineHeight = box.height * size.height
+            let leftGap = index > 0 ? box.minX - groups[index - 1].maxX : CGFloat.infinity
+            let rightGap = index + 1 < groups.count ? groups[index + 1].minX - box.maxX : CGFloat.infinity
+            let xPadding = min(max(2.3, lineHeight * 0.20) / size.width, min(leftGap, rightGap) / 2)
+            let yPadding = max(3, lineHeight * 0.28) / size.height
+            // A selection reports full font metrics, not the ink box. Tolerate
+            // ascenders/descenders but never let horizontal tolerance reach
+            // an adjacent cell. Exact crop and protected bounds remain guards.
+            guard box.insetBy(dx: -xPadding, dy: -yPadding).contains(selectedBox),
                   let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !text.isEmpty, !text.contains("\n"), !text.contains("\r") else { return nil }
             return LayoutLine(text: text, bounds: box)
