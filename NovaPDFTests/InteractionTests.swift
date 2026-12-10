@@ -17,6 +17,11 @@ final class InteractionTests: XCTestCase {
     }
     @MainActor private func settle() async throws { try await Task.sleep(for: .milliseconds(120)) }
 
+    @MainActor private func composer(in view: NSView) -> ComposerTextView? {
+        if let editor = view as? ComposerTextView { return editor }
+        return view.subviews.lazy.compactMap { self.composer(in: $0) }.first
+    }
+
     @MainActor private func key(_ code: UInt16, _ value: String, in win: NSWindow,
                                 flags: NSEvent.ModifierFlags = [], type: NSEvent.EventType = .keyDown) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
@@ -66,7 +71,7 @@ final class InteractionTests: XCTestCase {
         XCTAssertFalse(page.annotations.contains { $0.contents == "Reviewed clause" })
     }
 
-    @MainActor func testCommandBackspaceRejectsOnCanvasButNotWhileEditingOrComposing() throws {
+    @MainActor func testCommandBackspaceRejectsOnCanvasButNotWhileEditingOrComposing() async throws {
         let (owner, win) = try workspace()
         defer { owner.pdf.closeSession(); owner.close() }
         let pdf = owner.pdf
@@ -74,10 +79,12 @@ final class InteractionTests: XCTestCase {
         let hunk = ProposedHunk(pageNumber: 1, anchorRect: anchor, kind: .note(point: anchor.origin, text: "Draft"))
         pdf.stagedDiff.stage([hunk])
 
-        let editor = NSTextView(frame: CGRect(x: 0, y: 0, width: 80, height: 24))
-        let content = try XCTUnwrap(win.contentView)
-        content.addSubview(editor)
-        defer { editor.removeFromSuperview() }
+        // Use the mounted editor a user types into, rather than adding views
+        // to SwiftUI's privately owned NSHostingController hierarchy.
+        pdf.inspectorVisible = true
+        try await settle()
+        let editor = try XCTUnwrap(win.contentView.flatMap { composer(in: $0) })
+        XCTAssertTrue(editor.window === win)
         XCTAssertTrue(win.makeFirstResponder(editor))
         XCTAssertTrue(win.firstResponder === editor)
         let reject = try key(51, "\u{7f}", in: win, flags: .command)
@@ -182,11 +189,7 @@ final class InteractionTests: XCTestCase {
 
         pdf.inspectorVisible = true
         try await settle()
-        func composer(_ view: NSView) -> ComposerTextView? {
-            if let editor = view as? ComposerTextView { return editor }
-            return view.subviews.lazy.compactMap(composer).first
-        }
-        let input = try XCTUnwrap(win.contentView.flatMap(composer))
+        let input = try XCTUnwrap(win.contentView.flatMap { composer(in: $0) })
         win.makeFirstResponder(input)
         var sends = 0
         input.submit = { sends += 1 }
