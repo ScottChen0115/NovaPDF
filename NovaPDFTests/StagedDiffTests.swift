@@ -22,6 +22,36 @@ final class StagedDiffTests: XCTestCase {
         return .init(pageNumber: page, anchorRect: box, rationale: "Reason", kind: .note(point: box.origin, text: text))
     }
 
+    @MainActor func testReplacementCardGrowsForMultilineAndWrappedText() {
+        let paper = CGRect(x: 0, y: 0, width: 500, height: 700)
+        let source = CGRect(x: 10, y: 300, width: 120, height: 10)
+        let oneLine = StagedReplacementCard.frame(for: "Short", source: source, paper: paper, flipped: true)
+        XCTAssertEqual(oneLine.height, 36)
+        let eightLines = Array(repeating: "Short", count: 8).joined(separator: "\n")
+        let multiline = StagedReplacementCard.frame(for: eightLines, source: source, paper: paper, flipped: true)
+        XCTAssertGreaterThan(multiline.height, 90)
+        XCTAssertLessThan(multiline.height, 168)
+        let wrapping = String(repeating: "text ", count: 20)
+        let narrow = StagedReplacementCard.frame(for: wrapping, source: source, paper: paper, flipped: true)
+        let wider = StagedReplacementCard.frame(for: wrapping, source: source.insetBy(dx: -95, dy: 0),
+                                                paper: paper, flipped: true)
+        XCTAssertGreaterThan(narrow.height, wider.height)
+    }
+
+    @MainActor func testReplacementCardCapsAtViewportAndStaysInsidePaper() {
+        let longText = String(repeating: "draft line\n", count: 100)
+        for height in [CGFloat(90), 700] {
+            let paper = CGRect(x: 20, y: 45, width: 260, height: height)
+            for flipped in [true, false] {
+                let y = flipped ? paper.maxY - 9 : paper.minY + 2
+                let source = CGRect(x: paper.maxX - 8, y: y, width: 100, height: 6)
+                let card = StagedReplacementCard.frame(for: longText, source: source, paper: paper, flipped: flipped)
+                XCTAssertEqual(card.height, min(168, paper.height * 0.42), accuracy: 0.01)
+                XCTAssertTrue(paper.contains(card))
+            }
+        }
+    }
+
     @MainActor func testStageAndWriteExcludeAllUnacceptedProposals() throws {
         let pdf = try fixture()
         let (first, box, text) = try quote(pdf, 1)

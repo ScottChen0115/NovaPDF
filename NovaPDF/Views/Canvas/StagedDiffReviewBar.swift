@@ -47,7 +47,7 @@ struct StagedDiffReviewBar: View {
     }
 
     private func reject(_ store: StagedDiffStore) -> some View {
-        Button { store.rejectCurrent() } label: { keyLabel("拒绝", "⌘N") }
+        Button { store.rejectCurrent() } label: { keyLabel("拒绝", "⌘⌫") }
     }
 
     private func accept(_ store: StagedDiffStore) -> some View {

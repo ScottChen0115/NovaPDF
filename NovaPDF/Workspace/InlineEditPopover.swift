@@ -6,13 +6,15 @@ import SwiftUI
 enum InlineEditShortcut: Equatable {
     case smart, inline, palette, accept, reject, acceptAll, previous, next
 
-    static func resolve(key: String, modifiers: NSEvent.ModifierFlags) -> Self? {
-        switch (key.lowercased(), modifiers.intersection([.command, .option, .control, .shift])) {
+    static func resolve(key: String?, modifiers: NSEvent.ModifierFlags, keyCode: UInt16? = nil) -> Self? {
+        let chord = modifiers.intersection([.command, .option, .control, .shift])
+        if chord == .command, keyCode == 51 { return .reject }
+        return switch (key?.lowercased() ?? "", chord) {
         case ("k", .command): .smart
         case ("i", .command): .inline
         case ("p", [.shift, .command]): .palette
         case ("y", .command): .accept
-        case ("n", .command): .reject
+        case ("\u{7f}", .command), ("n", .command): .reject
         case ("y", [.shift, .command]): .acceptAll
         case ("[", .command), ("\u{f700}", .option): .previous
         case ("]", .command), ("\u{f701}", .option): .next

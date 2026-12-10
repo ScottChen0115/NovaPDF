@@ -22,8 +22,7 @@ import PDFKit
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if let pdf, let key = event.charactersIgnoringModifiers,
-           let shortcut = InlineEditShortcut.resolve(key: key, modifiers: event.modifierFlags),
+        if let pdf, let shortcut = resolveInlineShortcut(event),
            performInlineShortcut(shortcut, pdf: pdf) { return true }
         return super.performKeyEquivalent(with: event)
     }
@@ -139,8 +138,7 @@ import PDFKit
             return
         }
         if event.type == .keyUp, event.keyCode == 49 { pdf.view.releaseHand() }
-        if event.type == .keyDown, let key = event.charactersIgnoringModifiers,
-           let shortcut = InlineEditShortcut.resolve(key: key, modifiers: event.modifierFlags),
+        if let shortcut = resolveInlineShortcut(event),
            performInlineShortcut(shortcut, pdf: pdf) { return }
         if event.type == .keyDown, routeCanvasKey(event, pdf: pdf) { return }
         if [.scrollWheel, .magnify].contains(event.type), canvas(at: event.locationInWindow, pdf: pdf) != nil { pdf.dismissSelection() }
@@ -152,21 +150,29 @@ import PDFKit
             if event.type == .leftMouseUp { trackingReader = nil }
         }
     }
+    private func resolveInlineShortcut(_ event: NSEvent) -> InlineEditShortcut? {
+        guard event.type == .keyDown else { return nil }
+        return InlineEditShortcut.resolve(key: event.charactersIgnoringModifiers,
+                                          modifiers: event.modifierFlags, keyCode: event.keyCode)
+    }
+
     private var hasComposition: Bool { (firstResponder as? NSTextInputClient)?.hasMarkedText() == true }
     @discardableResult
     func performInlineShortcut(_ shortcut: InlineEditShortcut, pdf: PDFController) -> Bool {
+        guard !hasComposition else { return false }
         if !pdf.canPerformPrimaryActions {
             switch shortcut {
             case .palette, .smart: pdf.showGlobalPalette(); return true
             case .inline, .accept, .reject, .acceptAll, .previous, .next: return false
             }
         }
-        let typing = firstResponder is NSText || pdf.inline != nil || pdf.presentation.inlineEdit != nil
+        let typing = firstResponder is NSText || firstResponder is NSTextInputClient
+            || pdf.inline != nil || pdf.presentation.inlineEdit != nil
         let hasTarget: Bool
-        if shortcut == .smart, !typing, !hasComposition { hasTarget = pdf.inlineEditTarget != nil }
+        if shortcut == .smart, !typing { hasTarget = pdf.inlineEditTarget != nil }
         else { hasTarget = false }
         let route = shortcut.destination(hasTarget: hasTarget, typing: typing,
-                                         composing: hasComposition, hasStaged: !pdf.stagedDiff.hunks.isEmpty)
+                                         composing: false, hasStaged: !pdf.stagedDiff.hunks.isEmpty)
         switch route {
         case .passthrough:
             return false

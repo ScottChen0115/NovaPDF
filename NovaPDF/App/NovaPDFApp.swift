@@ -84,7 +84,7 @@ enum NovaPDFApp {
         }
         action(edit, "原位 AI 编辑…", "showInlineAI:", "i")
         action(edit, "接受当前 AI 建议", "acceptSuggestedEdit:", "y")
-        action(edit, "拒绝当前 AI 建议（⌘N）", "rejectSuggestedEdit:")
+        action(edit, "拒绝当前 AI 建议（⌘⌫）", "rejectSuggestedEdit:")
         action(edit, "接受全部 AI 建议", "acceptAllSuggestedEdits:", "y", modifiers: [.command, .shift])
         action(edit, "批量 OCR…", "openBatchOCR:")
         action(edit, "查找…", "findInPDF:", "f")

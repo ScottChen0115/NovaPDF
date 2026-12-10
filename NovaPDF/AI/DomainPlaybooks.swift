@@ -311,7 +311,7 @@ struct DomainPlaybookRequest: Sendable {
             try verify(scope)
             let count = pdf.stagedDiff.hunks.filter { !stagedBefore.contains($0.id) }.count
             let bullets = edits.map { "- [\(name) · p.\($0.page_number)] " + Self.markdownLiteral($0.rationale) }.joined(separator: "\n")
-            return .init(markdown: title + "\n\n已在画布暂存 **\(count) 条**建议，尚未写入。请按 ⌘Y / ⌘N 逐条审阅。\n\n" + bullets,
+            return .init(markdown: title + "\n\n已在画布暂存 **\(count) 条**建议，尚未写入。请按 ⌘Y / ⌘⌫ 逐条审阅。\n\n" + bullets,
                          actions: [result.pill])
         } catch is CancellationError { throw CancellationError() }
         catch {

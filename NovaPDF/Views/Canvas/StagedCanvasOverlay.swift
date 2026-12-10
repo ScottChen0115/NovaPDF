@@ -1,6 +1,37 @@
 import PDFKit
 import SwiftUI
 
+@MainActor enum StagedReplacementCard {
+    private static let horizontalPadding: CGFloat = 5
+    private static let verticalPadding: CGFloat = 5
+    private static let attributes: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor
+    ]
+
+    static func frame(for text: String, source: CGRect, paper: CGRect, flipped: Bool) -> CGRect {
+        let width = min(max(120, source.width), min(350, paper.width))
+        let measured = (text as NSString).boundingRect(
+            with: CGSize(width: max(1, width - 2 * horizontalPadding), height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes, context: nil
+        )
+        let height = min(max(36, ceil(measured.height) + 2 * verticalPadding), min(168, paper.height * 0.42))
+        let x = max(paper.minX, min(source.minX, paper.maxX - width))
+        let y = flipped ? source.maxY + 3 : source.minY - height - 3
+        return CGRect(x: x, y: max(paper.minY, min(paper.maxY - height, y)), width: width, height: height)
+    }
+
+    static func draw(_ text: String, in card: CGRect) {
+        guard card.width > 2 * horizontalPadding, card.height > 2 * verticalPadding else { return }
+        let textFrame = card.insetBy(dx: horizontalPadding, dy: verticalPadding)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: textFrame).addClip()
+        (text as NSString).draw(with: textFrame,
+                                options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
+                                attributes: attributes, context: nil)
+    }
+}
+
 extension ReadingView {
     /// Draw against the viewport, never attach a preview PDFAnnotation. Save,
     /// print and export therefore see exactly the approved document.
@@ -55,20 +86,11 @@ extension ReadingView {
                 guard !page.annotations.contains(where: { annotation in
                     annotation.isRedaction && rects.contains { $0.intersects(annotation.bounds) }
                 }) else { return }
-                let width = min(max(120, source.width), min(350, paper.width))
-                let height = min(50, paper.height)
-                let x = max(paper.minX, min(source.minX, paper.maxX - width))
-                let y = isFlipped ? source.maxY + 3 : source.minY - height - 3
-                let card = CGRect(x: x, y: max(paper.minY, min(paper.maxY - height, y)), width: width, height: height)
+                let card = StagedReplacementCard.frame(for: newText, source: source, paper: paper, flipped: isFlipped)
                 NSColor.textBackgroundColor.withAlphaComponent(0.96).setFill()
                 NSBezierPath(roundedRect: card, xRadius: 3, yRadius: 3).fill()
                 ghost(card, color: NSColor(DesignTokens.addition), fill: 0.16)
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor
-                ]
-                (newText as NSString).draw(with: card.insetBy(dx: 5, dy: 3),
-                                          options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                                          attributes: attributes, context: nil)
+                StagedReplacementCard.draw(newText, in: card)
             }
             switch hunk.kind {
             case let .replaceText(rects, _, newText, _): replacement(rects, newText)

@@ -149,7 +149,7 @@ final class OnboardingTests: XCTestCase {
     func testReferenceDistinguishesReviewFromEditAndMultiDocumentKeys() {
         let required: [(ShortcutChapter, Set<String>)] = [
             (.reading, ["⌘/", "⌃⌘D"]), (.editing, ["⌘S", "⌘Z"]),
-            (.review, ["⌘Y", "⌘N", "⇧⌘Y", "⌥↑", "⌥↓"]),
+            (.review, ["⌘Y", "⌘⌫", "⌘N", "⇧⌘Y", "⌥↑", "⌥↓"]),
             (.inline, ["⌘K", "⌘I", "⇧⌘P"]), (.project, ["⇧⌘O", "⌥⌘D", "@"])
         ]
         XCTAssertEqual(Set(required.map { $0.0 }), Set(ShortcutChapter.allCases))

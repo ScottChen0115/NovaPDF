@@ -64,7 +64,7 @@ enum ShortcutChapter: String, CaseIterable, Identifiable {
             ("画笔／批注橡皮擦", ["P", "E"]), ("提交原文段落编辑", ["⌘↩"])
         ]
         case .review: [
-            ("接受当前建议", ["⌘Y"]), ("拒绝当前建议", ["⌘N"]),
+            ("接受当前建议", ["⌘Y"]), ("拒绝当前建议", ["⌘⌫", "⌘N"]),
             ("上一条／下一条建议", ["⌥↑", "⌥↓"]), ("接受全部（可一次撤销）", ["⇧⌘Y"]),
             ("撤销刚接受的修改", ["⌘Z"])
         ]
@@ -94,7 +94,7 @@ struct ShortcutCheatSheet: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("快捷键列表").font(.title3.weight(.semibold))
-                    Text("⌘ Command   ·   ⇧ Shift   ·   ⌥ Option   ·   ⌃ Control   ·   ↩ Return")
+                    Text("⌘ Command   ·   ⇧ Shift   ·   ⌥ Option   ·   ⌃ Control   ·   ↩ Return   ·   ⌫ Delete")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

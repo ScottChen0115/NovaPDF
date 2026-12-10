@@ -38,10 +38,17 @@ final class InlineEditRoutingTests: XCTestCase {
         }
     }
 
+    func testCommandBackspaceUsesPhysicalKeyWithoutCharactersAndHonorsModifiers() {
+        XCTAssertEqual(InlineEditShortcut.resolve(key: nil, modifiers: .command, keyCode: 51), .reject)
+        XCTAssertNil(InlineEditShortcut.resolve(key: nil, modifiers: .command, keyCode: 117))
+        XCTAssertNil(InlineEditShortcut.resolve(key: "\u{7f}", modifiers: [], keyCode: 51))
+        XCTAssertNil(InlineEditShortcut.resolve(key: "\u{7f}", modifiers: [.command, .option], keyCode: 51))
+    }
+
     func testReviewShortcutsOnlyInterceptWithPendingEditsOutsideTextInput() {
         let inputs: [(String, NSEvent.ModifierFlags, InlineEditShortcut)] = [
             ("y", .command, .accept), ("n", .command, .reject), ("Y", [.command, .shift], .acceptAll),
-            ("[", .command, .previous), ("]", .command, .next), ("\u{f700}", .option, .previous),
+            ("\u{7f}", .command, .reject), ("[", .command, .previous), ("]", .command, .next), ("\u{f700}", .option, .previous),
         ]
         for (key, modifiers, shortcut) in inputs {
             XCTAssertEqual(InlineEditShortcut.resolve(key: key, modifiers: modifiers), shortcut)
