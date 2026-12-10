@@ -99,6 +99,9 @@ struct ProposedDocumentEdit: Decodable {
     let rationale: String?
 }
 struct ToolArguments: Decodable {
+    var format: String?
+    var table_number: Int?
+    var row_offset: Int?
     var edits: [ProposedDocumentEdit]?
     var top_k: Int?
     var page_range: String?

@@ -48,7 +48,7 @@ extension ReadingView {
         if event.type == .keyDown {
             if erasePrevious != nil { endErase() }
             guard window.firstResponder === self || (window.firstResponder as? NSView)?.isDescendant(of: self) == true,
-                !(window.firstResponder is NSTextView), field == nil
+                !(window.firstResponder is NSTextView), inlineFieldFrame == nil
             else { return false }
             if [51, 117].contains(event.keyCode), let item = owner.selected {
                 owner.attempt { try owner.delete(item) }
@@ -111,7 +111,9 @@ extension ReadingView {
             return false
         }
         if let mini, !mini.isHidden, mini.frame.contains(point) { return false }
-        if let field, field.frame.contains(point) { return false }
+        let expandsExistingLine = event.type == .leftMouseDown && event.clickCount > 1
+            && owner.tool == .original && owner.inline?.paragraph == nil
+        if let inlineFieldFrame, inlineFieldFrame.contains(point), !expandsExistingLine { return false }
         guard let page = page(for: point, nearest: false) else { return false }
         let p = convert(point, to: page)
         if event.type == .mouseMoved {
@@ -127,7 +129,10 @@ extension ReadingView {
         let item = hit(page, p)
         if event.type == .rightMouseDown { return context(event, item: item, owner: owner) }
         guard event.type == .leftMouseDown else { return false }
-        if field != nil { finishInline() }
+        if inlineFieldFrame != nil {
+            if expandsExistingLine { cancelInline() }
+            else { finishInline() }
+        }
         if owner.tool == .eraser {
             guard owner.document.allowsCommenting else { return true }
             window.makeFirstResponder(self)
@@ -148,6 +153,10 @@ extension ReadingView {
         if let item, owner.tool == .pointer || (owner.tool == .original && item.type == "FreeText") {
             owner.select(item)
             if item.type == "FreeText", event.clickCount == 2 || owner.tool == .original {
+                if let (draft, style) = owner.reopenParagraph(item) {
+                    startInline(draft, format: style)
+                    return true
+                }
                 startInline(
                     InlineDraft(
                         page: page, bounds: item.bounds, text: item.contents ?? "", paper: nil,
@@ -171,6 +180,13 @@ extension ReadingView {
             owner.draft = NoteDraft(page: page, point: p, type: .text)
             owner.tool = .pointer
         case .original:
+            if event.clickCount > 1 || event.modifierFlags.contains(.option) {
+                if let target = try? owner.paragraphTarget(on: page, at: p) {
+                    let (draft, style) = owner.paragraphDraft(page: page, target: target)
+                    startInline(draft, format: style)
+                    return true
+                }
+            }
             if let line = page.selectionForLine(at: p), line.bounds(for: page).insetBy(dx: -2, dy: -2).contains(p) {
                 let (draft, style) = owner.lineDraft(page: page, selection: line)
                 startInline(draft, format: style)
@@ -265,11 +281,16 @@ extension ReadingView {
                 } else {
                     let after = ObjectGeometrySnapshot(annotation: object)
                     if before.bounds != after.bounds {
+                        let oldFont = object.font
+                        let reflow = try? owner.paragraphResizeStyle(object, on: g.page)
                         owner.edit("调整对象", pages: [g.page]) {
                             after.restore(to: object)
+                            if let reflow { object.font = reflow.0 }
                         } revert: {
                             before.restore(to: object)
+                            object.font = oldFont
                         }
+                        if let reflow { owner.paragraphNotice = reflow.1 ? ParagraphReflowEngine.overflowNotice : nil }
                     }
                 }
             } else if let type = g.tool.markup {

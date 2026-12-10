@@ -20,6 +20,7 @@ enum SplitAxis: String { case horizontal, vertical }
     var answer: SelectionAnswer?
     var inlineEdit: InlineEditSession?
     var boxedRegion: InlineArea?
+    let smartTable = SmartTableHover()
 }
 
 extension PDFController {

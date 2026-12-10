@@ -50,6 +50,7 @@ final class PDFController: NSObject {
     var sheet: EditorSheet?
     var format = TextFormat()
     var inline: InlineDraft?
+    var paragraphNotice: String?
     var showSearch = false
     var canUndo = false
     var canRedo = false

@@ -65,6 +65,39 @@ actor PageWorker {
         }
     }
 
+    func layout(_ source: PageSource, on number: Int, nearbyMarginSignatures: Set<String> = []) throws -> PageLayoutAST {
+        try Task.checkCancellation()
+        recycleSearchReader(source)
+        return try autoreleasepool {
+            guard let (doc, index) = page(source), let page = doc.page(at: index) else {
+                throw WorkspaceError("无法读取页面版面。")
+            }
+            var margins = nearbyMarginSignatures
+            if case .file = source {
+                let nearby = [index - 1, index + 1]
+                for neighbor in nearby where (0..<doc.pageCount).contains(neighbor) {
+                    if let candidate = doc.page(at: neighbor), let lines = try? PageLayoutAnalyzer.vectorLines(candidate, marginsOnly: true) {
+                        margins.formUnion(lines.compactMap(PageLayoutAnalyzer.marginSignature))
+                    }
+                }
+            }
+            var lines = try PageLayoutAnalyzer.vectorLines(page)
+            if (page.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                do {
+                    let bitmap = try PageRendering.sanitizedImage(page)
+                    let (box, transform) = try PageRendering.geometry(page)
+                    let result = try PageRendering.recognizeBitmap(bitmap, box: box, transform: transform)
+                    lines += try PageLayoutAnalyzer.recognizedLines(result, on: page)
+                } catch is CancellationError { throw CancellationError() }
+                catch {
+                    // A Vision failure does not replace the available vector/annotation result.
+                    try Task.checkCancellation()
+                }
+            }
+            return PageLayoutAnalyzer.analyze(pageNumber: number, lines: lines, marginSignatures: margins)
+        }
+    }
+
     func knowledgeText(_ source: PageSource) throws -> String {
         try Task.checkCancellation()
         recycleSearchReader(source)

@@ -77,6 +77,18 @@ extension PDFController {
     func commitInline(_ text: String) throws {
         guard var draft = inline else { return }
         try checkEditing()
+        if let target = draft.paragraph {
+            guard text != target.text || format != draft.initialFormat else { return }
+            let old = draft.existing.map(group) ?? []
+            let existing = draft.existing.flatMap(ParagraphReflowMetadata.read)
+            let (objects, overflow) = try prepareParagraphReflow(page: draft.page, target: target,
+                newText: text, format: format, preserveGroup: draft.existing?.userName,
+                preferredLineHeight: existing?.preferredLineHeight)
+            try exchange(removing: old, adding: objects, title: "重排整段文字")
+            select(objects.last?.1)
+            paragraphNotice = overflow ? ParagraphReflowEngine.overflowNotice : nil
+            return
+        }
         if let item = draft.existing {
             let style = format
             let unchanged = (item.contents ?? "") == text

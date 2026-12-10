@@ -116,6 +116,13 @@ struct WorkspaceView: View {
                 }
                 Spacer()
                 if !pdf.stagedDiff.hunks.isEmpty { StagedDiffReviewBar(pdf: pdf) }
+                if let notice = pdf.paragraphNotice {
+                    Button { pdf.paragraphNotice = nil } label: {
+                        Label(notice, systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(DesignTokens.warning)
+                        Image(systemName: "xmark").font(.caption2)
+                    }.buttonStyle(.plain).modifier(FloatingBar())
+                }
                 if let progress = pdf.ocrProgress {
                     HStack(spacing: 10) {
                         ProgressView(value: Double(progress.current), total: Double(progress.total)).frame(width: 68)
@@ -173,6 +180,7 @@ struct WorkspaceView: View {
 
             }
         }
+        .overlay { if active { SmartTableOverlay(pdf: pdf, reader: reader, agent: agent) } }
         .overlay { if active { InlineEditOverlay(pdf: pdf, agent: agent, reader: reader) } }
         .overlay { if active && pdf.secondary != nil { Rectangle().strokeBorder(DesignTokens.focusRing.opacity(0.48)).allowsHitTesting(false) } }
         .overlay {

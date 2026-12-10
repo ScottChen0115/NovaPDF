@@ -5,7 +5,7 @@ enum CanvasTool: String {
     case pointer, original, text, rectangle, circle, line, arrow, pen, highlighterPen, mask, redaction, eraser, note, highlight, underline, strike
     var hint: String? {
         switch self {
-        case .original: "点按文字行进行编辑"
+        case .original: "点按编辑文字行，双击或按住 ⌥ 点按编辑整段"
         case .text: "点按页面以添加文字"
         case .rectangle, .circle, .mask: "在页面拖出图形"
         case .redaction: "拖出需要真脱敏擦除的区域"
@@ -67,6 +67,7 @@ struct InlineDraft {
     let paper: NSColor?
     var existing: PDFAnnotation?
     var initialFormat: TextFormat?
+    var paragraph: ParagraphEditTarget? = nil
 }
 extension PDFAnnotation {
     var novaRole: String? { value(forAnnotationKey: .init(rawValue: "/NovaRole")) as? String }

@@ -108,6 +108,34 @@ extension ReadingView {
         guard let owner, owner.document.allowsCommenting else { return }
         owner.inline = draft
         owner.format = format
+        if draft.paragraph != nil {
+            let input = ParagraphInlineInput(frame: CGRect(x: 0, y: 0, width: 240, height: 80))
+            input.reader = self
+            input.string = draft.text
+            input.isRichText = false
+            input.isHorizontallyResizable = false
+            input.isVerticallyResizable = true
+            input.maxSize = CGSize(width: .greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+            input.autoresizingMask = [.width]
+            input.textContainer?.containerSize = CGSize(width: input.frame.width, height: .greatestFiniteMagnitude)
+            input.textContainer?.widthTracksTextView = true
+            input.drawsBackground = true
+            input.backgroundColor = draft.paper ?? .textBackgroundColor
+            input.setAccessibilityLabel("整段文字，按 Command-Return 确认")
+            let scroll = NSScrollView(frame: input.frame)
+            scroll.borderType = .bezelBorder
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.documentView = input
+            paragraphScroll = scroll
+            paragraphInput = input
+            addSubview(scroll, positioned: .above, relativeTo: nil)
+            updateInlineFont()
+            refreshAdornments()
+            window?.makeFirstResponder(input)
+            input.selectAll(nil)
+            return
+        }
         let input = InlineField(string: draft.text)
         input.reader = self
         input.isBordered = false
@@ -125,8 +153,11 @@ extension ReadingView {
     }
     func updateInlineFont() {
         guard let style = owner?.format else { return }
-        field?.font = NSFontManager.shared.convert(style.font, toSize: style.size * scaleFactor)
+        let displayFont = NSFontManager.shared.convert(style.font, toSize: style.size * scaleFactor)
+        field?.font = displayFont
         field?.textColor = style.color
+        paragraphInput?.font = displayFont
+        paragraphInput?.textColor = style.color
         if let editor = field?.currentEditor() as? NSTextView {
             editor.font = field?.font
             editor.textColor = style.color
@@ -134,18 +165,30 @@ extension ReadingView {
         positionField()
     }
     func positionField() {
-        guard let field, let draft = owner?.inline else { return }
+        guard let draft = owner?.inline else { return }
         var rect = convert(draft.bounds, from: draft.page)
-        rect.size.width = max(rect.width, min(200, bounds.maxX - rect.minX))
-        rect.size.height = max(rect.height, field.fittingSize.height)
         let paper = convert(draft.page.bounds(for: .cropBox), from: draft.page)
-        field.frame = rect.intersection(paper)
+        if let paragraphScroll {
+            let visible = paper.intersection(bounds)
+            guard !visible.isEmpty else { return }
+            rect.size.width = min(visible.width, max(rect.width, 220))
+            rect.size.height = min(visible.height, max(rect.height, 96))
+            rect.origin.x = min(max(rect.minX, visible.minX), visible.maxX - rect.width)
+            rect.origin.y = min(max(rect.minY, visible.minY), visible.maxY - rect.height)
+            paragraphScroll.frame = rect
+        } else if let field {
+            rect.size.width = max(rect.width, min(200, bounds.maxX - rect.minX))
+            rect.size.height = max(rect.height, field.fittingSize.height)
+            field.frame = rect.intersection(paper)
+        }
     }
     @objc func finishInline() {
-        guard let field, let owner else { return }
-        let value = field.stringValue
-        self.field = nil
-        field.removeFromSuperview()
+        guard let owner, let value = paragraphInput?.string ?? field?.stringValue else { return }
+        field?.removeFromSuperview()
+        field = nil
+        paragraphScroll?.removeFromSuperview()
+        paragraphScroll = nil
+        paragraphInput = nil
         owner.attempt { try owner.commitInline(value) }
         owner.inline = nil
         owner.tool = .pointer
@@ -154,6 +197,9 @@ extension ReadingView {
     func cancelInline() {
         field?.removeFromSuperview()
         field = nil
+        paragraphScroll?.removeFromSuperview()
+        paragraphScroll = nil
+        paragraphInput = nil
         owner?.inline = nil
         refreshAdornments()
     }
@@ -215,6 +261,15 @@ extension ReadingView {
     }
     @objc private func invokeMenu(_ sender: NSMenuItem) {
         if menuActions.indices.contains(sender.tag) { menuActions[sender.tag]() }
+    }
+}
+private final class ParagraphInlineInput: NSTextView {
+    weak var reader: ReadingView?
+    override func cancelOperation(_ sender: Any?) { reader?.cancelInline() }
+    override func keyDown(with event: NSEvent) {
+        if !hasMarkedText(), [36, 76].contains(event.keyCode), event.modifierFlags.contains(.command) {
+            reader?.finishInline()
+        } else { super.keyDown(with: event) }
     }
 }
 private final class InlineField: NSTextField {

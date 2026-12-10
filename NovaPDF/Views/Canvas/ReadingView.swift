@@ -26,6 +26,9 @@ import SwiftUI
     var mini: NSHostingView<AnnotationBar>?
     private weak var barItem: PDFAnnotation?
     var field: NSTextField?
+    var paragraphScroll: NSScrollView?
+    var paragraphInput: NSTextView?
+    var inlineFieldFrame: CGRect? { paragraphScroll?.frame ?? field?.frame }
     var hover: (PDFPage, CGRect)?
     var erasePrevious: CGPoint?
     var pendingErase = Set<PDFAnnotation>()
@@ -101,13 +104,21 @@ import SwiftUI
         hoverTracking = area
     }
     override func mouseMoved(with event: NSEvent) {
-        if owner?.tool == .original, event.timestamp - lastHoverTime >= 0.016 {
+        if event.timestamp - lastHoverTime >= 0.016 {
             lastHoverTime = event.timestamp
-            _ = handleCanvasEvent(event)
+            if let owner, owner.tool == .pointer {
+                owner.presentation.smartTable.track(convert(event.locationInWindow, from: nil), in: self, pdf: owner)
+            } else if owner?.tool == .original {
+                _ = handleCanvasEvent(event)
+            }
         }
         super.mouseMoved(with: event)
     }
-    override func mouseExited(with event: NSEvent) { setHover(nil); super.mouseExited(with: event) }
+    override func mouseExited(with event: NSEvent) {
+        setHover(nil)
+        if let owner, self === owner.view { owner.presentation.smartTable.leave() }
+        super.mouseExited(with: event)
+    }
 
     func setHover(_ next: (PDFPage, CGRect)?) {
         if let old = hover, let next, old.0 === next.0, old.1 == next.1 { return }
@@ -124,7 +135,11 @@ import SwiftUI
         guard let owner else { return target }
         let local = convert(point, from: superview)
         if let mini, !mini.isHidden, mini.frame.contains(local) { return target }
-        if let field, field.frame.contains(local) { return target }
+        if let inlineFieldFrame, inlineFieldFrame.contains(local) {
+            if owner.tool == .original, owner.inline?.paragraph == nil, let event = NSApp.currentEvent,
+               event.type == .leftMouseDown, event.clickCount > 1 { return self }
+            return target
+        }
         guard !(target is NSScroller), let page = page(for: local, nearest: false) else { return target }
         let p = convert(local, to: page)
         if let type = NSApp.currentEvent?.type, [.scrollWheel, .magnify, .rotate, .swipe].contains(type) { return target }

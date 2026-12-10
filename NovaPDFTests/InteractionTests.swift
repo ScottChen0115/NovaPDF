@@ -28,6 +28,33 @@ final class InteractionTests: XCTestCase {
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber,
             context: nil, eventNumber: 8, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)))
     }
+    @MainActor func testWindowKeyboardRouteFromSelectedPDFThroughStagedDecision() async throws {
+        let (owner, win) = try workspace()
+        defer { owner.pdf.closeSession(); owner.close() }
+        let pdf = owner.pdf
+        let selection = try pdf.exactSelection("Page 1", on: pdf.page(1))
+        pdf.view.setCurrentSelection(selection, animate: false)
+        win.makeFirstResponder(pdf.view)
+        win.sendEvent(try key(40, "k", in: win, flags: .command))
+        let editor = try XCTUnwrap(pdf.presentation.inlineEdit)
+        XCTAssertFalse(pdf.presentation.palette)
+        editor.choose(.rewrite)
+        let config = try APIConfiguration(base: "https://example.invalid/", model: "offline", key: "fixture")
+        let mock = AgentSession(pdf: pdf) { _, _, _, _, _ in
+            .assistant("Reviewed clause", thinking: "", calls: [])
+        }
+        await editor.generate(agent: mock, config: config)
+        XCTAssertEqual(pdf.stagedDiff.hunks.count, 1)
+        let page = try pdf.page(1)
+        XCTAssertFalse(page.annotations.contains { $0.contents == "Reviewed clause" })
+        win.makeFirstResponder(pdf.view)
+        XCTAssertTrue(win.performKeyEquivalent(with: try key(16, "y", in: win, flags: .command)))
+        XCTAssertTrue(pdf.stagedDiff.hunks.isEmpty)
+        XCTAssertTrue(page.annotations.contains { $0.contents == "Reviewed clause" })
+        pdf.undo.undo()
+        XCTAssertFalse(page.annotations.contains { $0.contents == "Reviewed clause" })
+    }
+
     @MainActor func testNativeToolbarAtMinimumWidthAndFullScreen() async throws {
         let (owner, win) = try workspace()
         defer { owner.close() }

@@ -170,7 +170,7 @@ extension PDFController {
                 proposals.append(.init(pageNumber: number, anchorRect: rects.reduce(.null) { $0.union($1) },
                                        rationale: rationale,
                                        kind: .replaceText(targetRects: rects, oldText: selection.string ?? target,
-                                                          newText: replacement, paragraphBounds: nil)))
+                                                          newText: replacement, paragraphBounds: rects.count > 1 ? rects.reduce(.null) { $0.union($1) } : nil)))
                 guard proposals.count <= 250 else { throw WorkspaceError("匹配超过 250 处，请缩小范围。") }
             }
             for item in page.annotations where item.type == "FreeText" && !item.isPageDecoration && !item.isRedaction
@@ -228,6 +228,8 @@ extension PDFController {
         var rotations = [(page: PDFPage, before: Int, after: Int)]()
         var orders: (before: [PDFPage], after: [PDFPage])?
         var decoratedRoles = Set<String>()
+        var overflows = false
+        var someReflow = false
         var oldOutline: OutlineSnapshot?
         var nextOutline: OutlineSnapshot?
         var replacedAreas = [Int: [CGRect]]()
@@ -253,7 +255,7 @@ extension PDFController {
             }
 
             switch hunk.kind {
-            case let .replaceText(rects, oldText, replacement, _):
+            case let .replaceText(rects, oldText, replacement, paragraphBounds):
                 try checkEditing()
                 try validate(rects, protectingContent: true)
                 let overlaps = rects.contains { rect in
@@ -276,6 +278,16 @@ extension PDFController {
                         item.bounds.contains(CGPoint(x: rect.midX, y: rect.midY))
                     }
                 }) else { throw WorkspaceError("该处文字已被另一项编辑替换。") }
+                if let paragraphBounds {
+                    try validate([paragraphBounds], protectingContent: true)
+                    let target = ParagraphEditTarget(bounds: paragraphBounds, lineRects: rects, text: oldText)
+                    let (_, style) = paragraphDraft(page: page, target: target)
+                    let (objects, overflow) = try prepareParagraphReflow(page: page, target: target, newText: replacement, format: style)
+                    inserts += objects
+                    overflows = overflows || overflow
+                    someReflow = true
+                    continue
+                }
                 let selection = page.selection(for: first)
                 let attributes = selection?.attributedString
                 let attr = (attributes?.length ?? 0) > 0 ? attributes?.attributes(at: 0, effectiveRange: nil) : nil
@@ -308,6 +320,19 @@ extension PDFController {
                 guard candidates.count == 1, let item = candidates.first,
                       !annotationEdits.contains(where: { $0.0 === item }) else {
                     throw WorkspaceError("原批注无法唯一定位，或有重复建议。")
+                }
+                if let metadata = ParagraphReflowMetadata.read(item), let (draft, style) = reopenParagraph(item),
+                   let target = draft.paragraph {
+                    try validate(target.lineRects, protectingContent: true)
+                    let old = group(item)
+                    guard !removals.contains(where: { $0 === item }) else { throw WorkspaceError("整段存在重复编辑。") }
+                    let (objects, overflow) = try prepareParagraphReflow(page: page, target: target, newText: newText, format: style,
+                        preserveGroup: item.userName, preferredLineHeight: metadata.preferredLineHeight)
+                    removals += old
+                    inserts += objects
+                    overflows = overflows || overflow
+                    someReflow = true
+                    continue
                 }
                 annotationEdits.append((item, item.contents, newText))
                 if let popup = item.popup, popup.contents != nil { annotationEdits.append((popup, popup.contents, newText)) }
@@ -419,6 +444,8 @@ extension PDFController {
         let cropChanges = crops
         let rotationChanges = rotations
         let orderChange = orders
+        let shouldUpdateReflowNotice = someReflow
+        let notice = overflows ? ParagraphReflowEngine.overflowNotice : nil
         let changedPages = Set(inserts.map(\.0) + updates.compactMap { $0.0.page } + removedItems.compactMap(\.page)
                                + cropChanges.map(\.page) + rotationChanges.map(\.page))
         if let orderChange {
@@ -446,6 +473,7 @@ extension PDFController {
         if let selected, removedIDs.contains(ObjectIdentifier(selected)) { select(nil) }
         edit(hunks.count == 1 ? "采纳 AI 建议" : "采纳全部 AI 建议", delta: delta) { [weak self] in
             for item in annotationChanges { restoreAnnotations(on: item.page, item.after) }
+            if shouldUpdateReflowNotice { self?.paragraphNotice = notice }
             for (item, _, after) in updates { item.contents = after }
             for crop in cropChanges { crop.page.setBounds(crop.after, for: .cropBox) }
             for rotation in rotationChanges { rotation.page.rotation = rotation.after }
@@ -460,6 +488,7 @@ extension PDFController {
         } revert: { [weak self] in
             if let orderChange { self?.installOrder(orderChange.before) }
             for item in annotationChanges { restoreAnnotations(on: item.page, item.before) }
+            if shouldUpdateReflowNotice { self?.paragraphNotice = nil }
             for (item, before, _) in updates { item.contents = before }
             for crop in cropChanges { crop.page.setBounds(crop.before, for: .cropBox) }
             for rotation in rotationChanges { rotation.page.rotation = rotation.before }

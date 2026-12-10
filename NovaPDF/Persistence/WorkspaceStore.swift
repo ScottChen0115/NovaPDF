@@ -117,6 +117,13 @@ actor WorkspaceStore {
               title TEXT NOT NULL, messages_json TEXT NOT NULL, updated_at REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS chat_by_document ON chat_threads(doc_hash,updated_at);
             """, in: db.handle)
+        let parserVersion = try withStatement("PRAGMA user_version", db.handle) { statement in
+            try row(statement) ? sqlite3_column_int(statement, 0) : 0
+        }
+        if parserVersion != 2 {
+            // M1 stored flat text. M2 invalidates parsed pages, never chat history.
+            try exec("BEGIN IMMEDIATE; DELETE FROM page_cache; PRAGMA user_version=2; COMMIT; PRAGMA wal_checkpoint(TRUNCATE);", in: db.handle)
+        }
         connection = db
         return db.handle
     }

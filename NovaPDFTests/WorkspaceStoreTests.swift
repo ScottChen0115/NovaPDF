@@ -23,7 +23,7 @@ final class WorkspaceStoreTests: XCTestCase {
         try Data().write(to: url)
         let handle = try FileHandle(forWritingTo: url)
         var expected = SHA256()
-        for _ in 0..<19 {
+        for _ in 0..<100 {
             try handle.write(contentsOf: block)
             expected.update(data: block)
         }
@@ -31,7 +31,10 @@ final class WorkspaceStoreTests: XCTestCase {
         try handle.write(contentsOf: tail)
         expected.update(data: tail)
         try handle.close()
+        let start = ProcessInfo.processInfo.systemUptime
         let first = try DocumentFingerprint.file(url)
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        print(String(format: "NovaPDF SHA256 100 MiB + 3 bytes (warm disk): %.2f ms", elapsed * 1000))
         XCTAssertEqual(first.hash, expected.finalize().map { String(format: "%02x", $0) }.joined())
         let editor = try FileHandle(forWritingTo: url)
         try editor.seek(toOffset: 9 * 1024 * 1024 + 1)

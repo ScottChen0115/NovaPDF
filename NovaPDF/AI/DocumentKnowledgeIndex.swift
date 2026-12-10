@@ -5,6 +5,12 @@ struct DocumentChunk: Codable, Equatable, Sendable {
     let pageNumber: Int
     let chunkIndex: Int
     let text: String
+    let blockKind: LayoutBlockKind?
+    let bounds: CGRect?
+    init(pageNumber: Int, chunkIndex: Int, text: String, blockKind: LayoutBlockKind? = nil, bounds: CGRect? = nil) {
+        self.pageNumber = pageNumber; self.chunkIndex = chunkIndex; self.text = text
+        self.blockKind = blockKind; self.bounds = bounds
+    }
     var snippet: String { String(text.prefix(180)) }
 }
 
@@ -12,7 +18,7 @@ struct RetrievalHit: Encodable, Sendable {
     let chunk: DocumentChunk
     let score: Double
 
-    enum CodingKeys: String, CodingKey { case page, chunkIndex, text, snippet, score }
+    enum CodingKeys: String, CodingKey { case page, chunkIndex, text, snippet, score, blockKind, bounds }
     func encode(to encoder: Encoder) throws {
         var result = encoder.container(keyedBy: CodingKeys.self)
         try result.encode(chunk.pageNumber, forKey: .page)
@@ -20,6 +26,8 @@ struct RetrievalHit: Encodable, Sendable {
         try result.encode(chunk.text, forKey: .text)
         try result.encode(chunk.snippet, forKey: .snippet)
         try result.encode(score, forKey: .score)
+        try result.encodeIfPresent(chunk.blockKind, forKey: .blockKind)
+        try result.encodeIfPresent(chunk.bounds, forKey: .bounds)
     }
 }
 
@@ -55,10 +63,30 @@ actor DocumentKnowledgeIndex {
     func close() { closed = true; pages.removeAll(); sentences.removeAll(); words.removeAll() }
     func needsPage(_ number: Int, stamp: Stamp) -> Bool { !closed && pages[number]?.stamp != stamp }
     func store(_ text: String, on page: Int, stamp: Stamp) throws {
+        try index(Self.chunks(text, on: page), on: page, stamp: stamp)
+    }
+
+    func store(_ layout: PageLayoutAST, stamp: Stamp) throws {
+        var chunks = [DocumentChunk]()
+        for block in layout.blocks where block.kind != .headerFooter {
+            if block.kind == .table {
+                chunks.append(.init(pageNumber: layout.pageNumber, chunkIndex: chunks.count, text: block.text,
+                                    blockKind: block.kind, bounds: block.bounds))
+            } else {
+                for item in Self.chunks(block.text, on: layout.pageNumber) {
+                    chunks.append(.init(pageNumber: layout.pageNumber, chunkIndex: chunks.count, text: item.text,
+                                        blockKind: block.kind, bounds: block.bounds))
+                }
+            }
+        }
+        try index(chunks, on: layout.pageNumber, stamp: stamp)
+    }
+
+    private func index(_ chunks: [DocumentChunk], on page: Int, stamp: Stamp) throws {
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         var entries = [Entry]()
-        for chunk in Self.chunks(text, on: page) {
+        for chunk in chunks {
             try Task.checkCancellation()
             let language = Self.language(chunk.text)
             let tokens = tokenize(chunk.text, language: language)
@@ -72,7 +100,7 @@ actor DocumentKnowledgeIndex {
     func persistentChunks(on page: Int, stamp: Stamp) -> [WorkspaceChunk]? {
         guard !closed, let stored = pages[page], stored.stamp == stamp else { return nil }
         return stored.entries.map {
-            WorkspaceChunk(index: $0.chunk.chunkIndex, kind: "paragraph", bounds: nil, text: $0.chunk.text,
+            WorkspaceChunk(index: $0.chunk.chunkIndex, kind: $0.chunk.blockKind?.rawValue ?? "paragraph", bounds: $0.chunk.bounds, text: $0.chunk.text,
                            terms: $0.terms, vector: $0.vector, language: $0.language.rawValue)
         }
     }
@@ -81,7 +109,8 @@ actor DocumentKnowledgeIndex {
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         pages[page] = Page(stamp: stamp, entries: chunks.map {
-            Entry(chunk: DocumentChunk(pageNumber: page, chunkIndex: $0.index, text: $0.text),
+            Entry(chunk: DocumentChunk(pageNumber: page, chunkIndex: $0.index, text: $0.text,
+                                       blockKind: $0.bounds == nil ? nil : LayoutBlockKind(rawValue: $0.kind), bounds: $0.bounds),
                   terms: $0.terms, length: $0.terms.values.reduce(0, +),
                   vector: semantic ? $0.vector : nil, language: NLLanguage(rawValue: $0.language))
         })

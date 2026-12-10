@@ -68,13 +68,15 @@ struct ToolResult {
     func execute(_ call: ToolCall) async throws -> ToolResult {
         try Task.checkCancellation()
         let name = call.function.name
-        guard let schema = (ToolSchema.catalog + ToolSchema.knowledgeTools + [.vision]).first(where: { $0.function.name == name }) else { throw WorkspaceError("未知工具：\(name)。") }
+        guard let schema = (ToolSchema.catalog + ToolSchema.knowledgeTools + [.vision, .tableExtraction]).first(where: { $0.function.name == name }) else { throw WorkspaceError("未知工具：\(name)。") }
         let args = try schema.decode(call.function.arguments)
         let visible = pdf.view.currentPage ?? pdf.document.page(at: 0)
         if ["read_page_text", "search_in_pdf", "highlight_passage", "run_ocr_on_pages", "replace_pdf_text", "propose_document_edits"].contains(name), !pdf.document.allowsCopying {
             throw WorkspaceError("此文档限制文字提取。")
         }
         switch name {
+        case "extract_tables_from_pages":
+            return try await extractTables(args)
         case "semantic_search_pdf", "inspect_page_visual", "mark_redactions", "edit_outline", "crop_pages", "propose_document_edits":
             return try await executeIntegratedTool(name, args: args)
 

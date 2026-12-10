@@ -1,9 +1,20 @@
 import Foundation
 
 extension PDFController {
+    func pageLayout(_ pageNumber: Int) async throws -> PageLayoutAST {
+        let before = revision
+        guard !sessionClosed, !isLocked, document.allowsCopying, pageNumber > 0, pageNumber <= count,
+              let source = session.searchSource(at: pageNumber - 1) else {
+            throw WorkspaceError("当前页面无法用于版面分析。")
+        }
+        let result = try await session.searchWorker.layout(source, on: pageNumber)
+        guard before == revision, !sessionClosed else { throw WorkspaceError("文档已改变，请重新读取版面。") }
+        return result
+    }
+
     func retrieve(_ query: String, pages numbers: [Int], top: Int) async throws -> [RetrievalHit] {
         let revision = self.revision
-        guard !sessionClosed, numbers.allSatisfy({ $0 > 0 && $0 <= count }) else { throw WorkspaceError("检索页码无效。") }
+        guard !sessionClosed, !isLocked, document.allowsCopying, numbers.allSatisfy({ $0 > 0 && $0 <= count }) else { throw WorkspaceError("检索页码无效。") }
         let worker = PageWorker()
         let index = session.knowledge
         let store = session.workspaceStore
@@ -35,9 +46,9 @@ extension PDFController {
                 guard !sessionClosed, revision == self.revision, let source = session.searchSource(at: number - 1) else {
                     throw WorkspaceError("文档已改变或页面无法读取。")
                 }
-                let text = try await worker.knowledgeText(source)
+                let ast = try await worker.layout(source, on: number)
                 guard !sessionClosed, revision == self.revision else { throw WorkspaceError("文档已改变，请重新检索。") }
-                try await index.store(text, on: number, stamp: stamp)
+                try await index.store(ast, stamp: stamp)
             }
             // No writes from unsaved pages; PDFKit may later assign a different page coordinate or revision.
             if let fingerprint, reusable, !sessionClosed, revision == self.revision,
