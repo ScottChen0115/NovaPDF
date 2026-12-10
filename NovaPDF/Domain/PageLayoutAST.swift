@@ -101,10 +101,14 @@ enum PageLayoutAnalyzer {
     static func vectorLines(_ page: PDFPage, marginsOnly: Bool = false) throws -> [LayoutLine] {
         let geometry = try PageGeometryEngine(page)
         let covers = protection(on: page)
-        let raw = page.string ?? ""
-        let characters = raw as NSString
+        let characters = (marginsOnly ? "" : (page.string ?? "")) as NSString
+        let regions = marginsOnly
+            ? [CGRect(x: 0, y: 0, width: 1, height: 0.07), CGRect(x: 0, y: 0.93, width: 1, height: 0.07)]
+                .map { $0.applying(geometry.visualToPage).standardized.intersection(geometry.crop) }
+            : [geometry.crop]
+        let selections = regions.flatMap { page.selection(for: $0)?.selectionsByLine() ?? [] }
         var lines = [LayoutLine]()
-        for selection in page.selection(for: geometry.crop)?.selectionsByLine() ?? [] {
+        for selection in selections {
             try Task.checkCancellation()
             let native = selection.bounds(for: page).standardized
             guard let box = visible(native, geometry: geometry), !marginsOnly || isMargin(box) else { continue }
@@ -147,10 +151,6 @@ enum PageLayoutAnalyzer {
                 guard let box = visible(cover.rect, geometry: geometry),
                       !lines.contains(where: { $0.text == "[已脱敏]" && $0.bounds.intersects(box) }) else { continue }
                 lines.append(.init(text: "[已脱敏]", bounds: box))
-            }
-            if lines.isEmpty && !raw.isEmpty && covers.isEmpty {
-                // Keep geometry truthful; an unpositionable text layer does not enter the AST.
-                return []
             }
         }
         return Array(Set(lines.map(LineValue.init)).map(\.line)).sorted(by: lineOrder)

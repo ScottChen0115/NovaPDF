@@ -55,7 +55,7 @@ struct ParagraphReflowMetadata: Codable {
             let setter = CTFramesetterCreateWithAttributedString(inset as CFAttributedString)
             var fitted = CFRange()
             let size = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil,
-                CGSize(width: usable.width, height: .greatestFiniteMagnitude), &fitted)
+                CGSize(width: usable.width, height: CGFloat.greatestFiniteMagnitude), &fitted)
             let path = CGPath(rect: CGRect(x: 0, y: 0, width: usable.width, height: usable.height), transform: nil)
             let frame = CTFramesetterCreateFrame(setter, CFRange(), path, nil)
             let visible = CTFrameGetVisibleStringRange(frame)

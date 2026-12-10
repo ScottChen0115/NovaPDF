@@ -115,9 +115,9 @@ extension ReadingView {
             input.isRichText = false
             input.isHorizontallyResizable = false
             input.isVerticallyResizable = true
-            input.maxSize = CGSize(width: .greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+            input.maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
             input.autoresizingMask = [.width]
-            input.textContainer?.containerSize = CGSize(width: input.frame.width, height: .greatestFiniteMagnitude)
+            input.textContainer?.containerSize = CGSize(width: input.frame.width, height: CGFloat.greatestFiniteMagnitude)
             input.textContainer?.widthTracksTextView = true
             input.drawsBackground = true
             input.backgroundColor = draft.paper ?? .textBackgroundColor
