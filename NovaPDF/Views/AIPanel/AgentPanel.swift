@@ -297,8 +297,9 @@ private struct PlaybookLaunchPane: View {
                     ForEach(ContractStance.allCases) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
             }
-            if choice == .finance || choice == .contract {
-                TextField("页码范围（如 1-5, 8；留空为全文）", text: $pageRange).textFieldStyle(.roundedBorder)
+            if choice == .finance || choice == .contract || choice == .privacy {
+                let placeholder = choice == .privacy ? "页码（如 3 或 3-8；留空为全文）" : "页码范围（如 1-5, 8；留空为全文）"
+                TextField(placeholder, text: $pageRange).textFieldStyle(.roundedBorder)
             }
             if choice == .academic, usesWorkspace {
                 Toggle("包括项目中的关联 PDF", isOn: $compareProject)

@@ -135,10 +135,20 @@ struct DomainPlaybookRequest: Sendable {
             return .init(markdown: result.markdown)
         case .privacy:
             guard original.active == nil else { throw WorkspaceError("请切回可编辑的主 PDF，再暂存待脱敏标记。") }
-            let report = try await PrivacyPlaybook.scanAndStage(in: pdf, reviewer: metadataReviewer(model))
+            let pages = try Self.privacyPages(request.pageRange, documentPageCount: pdf.count)
+            let report = try await PrivacyPlaybook.scanAndStage(in: pdf, pages: pages, reviewer: metadataReviewer(model))
             try verify(original)
             return .init(markdown: report.summary, privacy: report)
         }
+    }
+
+    nonisolated static func privacyPages(_ expression: String?, documentPageCount: Int) throws -> ClosedRange<Int>? {
+        guard let input = expression?.trimmingCharacters(in: .whitespacesAndNewlines), !input.isEmpty else { return nil }
+        let groups = try PageRange.parseGroups(input, limit: documentPageCount)
+        guard groups.count == 1, let group = groups.first, let start = group.first, let end = group.last else {
+            throw WorkspaceError("隐私扫描只接受单一页码或一段连续范围（例如 3 或 3-8）。")
+        }
+        return start...end
     }
 
     private func academic(_ request: DomainPlaybookRequest, scope: Capture, model: APIConfiguration?) async throws -> DomainPlaybookReport {

@@ -133,6 +133,39 @@ final class DomainPlaybookTests: XCTestCase {
         XCTAssertFalse(report.markdown.contains("Hallucinated inference"))
     }
 
+    @MainActor func testPrivacyPanelStartScopesPagesAndKeepsOnlyExportEligibilityAfterAccept() async throws {
+        let left = "first-private@example.invalid", right = "second-private@example.invalid"
+        let snapshots = [left, right].map { RawLayoutFixture.textPage([(48, 610, 13, "Email: \($0)")]) }
+        let source = try XCTUnwrap(PDFDocument(data: RawLayoutFixture.data(streams: snapshots)))
+        let pdf = PDFController(document: source, name: "Privacy panel.pdf", undo: UndoManager())
+        pdf.session.workspaceStore = WorkspaceStore(url: nil)
+        defer { pdf.closeSession() }
+        let agent = AgentSession(pdf: pdf) { _, _, _, _, _ in
+            XCTFail("Local-only privacy workflow must not contact a model")
+            return .assistant("", thinking: "", calls: [])
+        }
+        let configuration = try testConfiguration()
+        agent.startPlaybook(.init(kind: .privacy, pageRange: "2", useModel: false), configuration: configuration)
+        for _ in 0..<300 where agent.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(agent.busy)
+        let report = try XCTUnwrap(agent.privacyPlaybookReport)
+        XCTAssertEqual(report.coveredPages, [2])
+        XCTAssertEqual(report.targetPages, [2])
+        let response = agent.rows.map(\.text).joined(separator: "\n")
+        XCTAssertFalse(response.contains(left))
+        XCTAssertFalse(response.contains(right))
+        XCTAssertFalse(report.canExport(in: pdf))
+        XCTAssertNil(pdf.exportProgress)
+        try pdf.stagedDiff.acceptAll(in: pdf)
+        XCTAssertNotNil(agent.privacyPlaybookReport)
+        XCTAssertTrue(agent.privacyPlaybookReport?.canExport(in: pdf) == true)
+        XCTAssertNil(pdf.exportProgress)
+        XCTAssertTrue(try pdf.page(1).annotations.isEmpty)
+        XCTAssertEqual(try pdf.page(2).annotations.filter(\.isRedaction).count, 1)
+        XCTAssertThrowsError(try DomainPlaybooks.privacyPages("1, 3", documentPageCount: 3))
+        XCTAssertThrowsError(try DomainPlaybooks.privacyPages("9", documentPageCount: 3))
+    }
+
     private static func decodeEvidence(_ content: String?) throws -> [DomainPlaybooks.Evidence] {
         let content = try XCTUnwrap(content)
         let newline = try XCTUnwrap(content.firstIndex(of: "\n"))
