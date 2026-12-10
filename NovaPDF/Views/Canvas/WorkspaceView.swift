@@ -4,7 +4,6 @@ import PDFKit
 struct WorkspaceView: View {
     @Bindable var pdf: PDFController
     let agent: AgentSession
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ProactiveCopilot.settingsKey) private var proactiveEnabled = true
     @State private var breathing = false
@@ -20,8 +19,11 @@ struct WorkspaceView: View {
                 let right = pdf.inspectorVisible ? min(inspectorWidth, max(280, remaining - left)) : 0
                 HStack(spacing: 0) {
                     if pdf.sidebarVisible {
-                        SidebarView(pdf: pdf).frame(width: left).transition(.move(edge: .leading).combined(with: .opacity))
-                        Color.clear.frame(width: divider)
+                        SidebarView(pdf: pdf).frame(width: left).clipped()
+                            .transition(.move(edge: .leading).combined(with: .opacity))
+                        Color.clear.frame(width: divider).overlay {
+                            paneDivider(left: true, width: left, maximum: remaining - right) { sidebarWidth = $0 }
+                        }.zIndex(10)
                     }
                     VStack(spacing: 0) {
                         if !pdf.project.documents.isEmpty { ProjectTabStrip(pdf: pdf) }
@@ -43,20 +45,11 @@ struct WorkspaceView: View {
                         }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     if pdf.inspectorVisible {
-                        Color.clear.frame(width: divider)
-                        AgentPanel(agent: agent).frame(width: right).transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
-                }
-                .overlay(alignment: .leading) {
-                    if pdf.sidebarVisible {
-                        paneDivider(left: true, width: left, maximum: remaining - right) { sidebarWidth = $0 }
-                            .offset(x: left - 3.5)
-                    }
-                }
-                .overlay(alignment: .trailing) {
-                    if pdf.inspectorVisible {
-                        paneDivider(left: false, width: right, maximum: remaining - left) { inspectorWidth = $0 }
-                            .offset(x: 3.5 - right)
+                        Color.clear.frame(width: divider).overlay {
+                            paneDivider(left: false, width: right, maximum: remaining - left) { inspectorWidth = $0 }
+                        }.zIndex(10)
+                        AgentPanel(agent: agent).frame(width: right).clipped()
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
             }
@@ -104,9 +97,15 @@ struct WorkspaceView: View {
     }
     private func paneDivider(left: Bool, width: CGFloat, maximum: CGFloat,
                              update: @escaping (CGFloat) -> Void) -> some View {
-        let resize: (CGFloat) -> Void = { update(max(left ? 160 : 280, min(maximum, $0))) }
-        return WorkspaceDivider(width: width, direction: left ? 1 : -1, resize: resize, reset: { update(left ? 210 : 330) })
-            .frame(width: 8)
+        let updateImmediately: (CGFloat) -> Void = { width in
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { update(width) }
+        }
+        let resize: (CGFloat) -> Void = { updateImmediately(max(left ? 160 : 280, min(maximum, $0))) }
+        return WorkspaceDivider(width: width, direction: left ? 1 : -1, resize: resize,
+                                reset: { updateImmediately(left ? 210 : 330) })
+            .frame(width: WorkspaceDivider.hitWidth)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(left ? "导航栏宽度" : "助手宽度")
             .accessibilityValue("\(Int(width)) 点")
@@ -139,71 +138,15 @@ struct WorkspaceView: View {
                     }.buttonStyle(.plain).modifier(FloatingBar())
                 }
                 Spacer()
-                if proactiveEnabled, !agent.busy, let suggestion = pdf.canvasCopilotSuggestion {
-                    HStack {
-                        Spacer()
-                        CopilotCapsule(suggestion: suggestion, accept: pdf.activateCopilotSuggestion, dismiss: pdf.copilot.muteSession)
-                    }
-                }
-                if pdf.copilot.scanning {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("正在本机查找同类脱敏项…").font(.caption)
-                    }.modifier(FloatingBar())
-                }
-                if !pdf.stagedDiff.hunks.isEmpty { StagedDiffReviewBar(pdf: pdf) }
-                if let notice = pdf.paragraphNotice {
-                    Button { pdf.paragraphNotice = nil } label: {
-                        Label(notice, systemImage: "exclamationmark.triangle")
-                            .font(.caption).foregroundStyle(DesignTokens.warning)
-                        Image(systemName: "xmark").font(.caption2)
-                    }.buttonStyle(.plain).modifier(FloatingBar())
-                }
-                if let progress = pdf.ocrProgress {
-                    HStack(spacing: 10) {
-                        ProgressView(value: Double(progress.current), total: Double(progress.total)).frame(width: 68)
-                        Text("识别页面 \(progress.current) / \(progress.total)").font(.callout.monospacedDigit())
-                        Button("取消") { pdf.cancelBatchOCR() }.buttonStyle(.bordered)
-                    }.modifier(FloatingBar())
-                } else if let progress = pdf.exportProgress {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text("正在固化导出第 \(progress.current) / \(progress.total) 页…").font(.callout.monospacedDigit())
-                        Button("取消") { pdf.cancelExport() }.buttonStyle(.bordered)
-                    }.modifier(FloatingBar())
-                } else if agent.busy {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text(agent.liveAction.isEmpty ? "文档助手正在处理…" : agent.liveAction).font(.callout)
-                        Button("停止") { agent.stop() }.buttonStyle(.bordered)
-                    }.modifier(FloatingBar())
-                } else if pdf.pendingRedactionCount > 0 {
-                    HStack(spacing: 10) {
-                        Image(systemName: "eye.slash.fill").foregroundStyle(.red)
-                        Text("已标记 \(pdf.pendingRedactionCount) 处待真脱敏区域 · 普通保存仍保留底层原文").font(.caption)
-                        Button("导出真脱敏副本") { pdf.exportRedactedCopy() }
-                            .buttonStyle(.borderedProminent).controlSize(.small)
-                    }.modifier(FloatingBar())
-                }
             }.padding(12) }
         }
         .overlay(alignment: .topTrailing) {
             if active, pdf.showSearch { FindPanel(pdf: pdf).padding(12) }
             else if active, let draft = pdf.presentation.preview { LiveInspector(draft: draft, pdf: pdf).padding(.top, 56).padding(.trailing, 12) }
         }
-        .overlay(alignment: .bottomLeading) {
-            if pdf.presentation.theme != .crisp, let page = reader.currentPage,
-               reader.themeLayer.complexPages.contains(pdf.session.record(for: page).id) {
-                let id = pdf.session.record(for: page).id
-                Button {
-                    reader.themeLayer.toggle(id); reader.refreshAdornments()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "photo.on.rectangle.angled").font(.caption2)
-                        Text(reader.themeLayer.isForced(id) ? "此页已手动调色 · 恢复原色" : "此页含复杂图像已保持原色 · 切换反色").font(.caption)
-                    }
-                }.buttonStyle(.plain).modifier(FloatingBar()).padding(12)
-            }
+        .overlay(alignment: .bottom) {
+            canvasBottom(reader, active: active)
+                .padding(12)
         }
         .overlay {
             if active, pdf.presentation.inlineEdit == nil, let region = pdf.presentation.selectedRegion {
@@ -228,7 +171,133 @@ struct WorkspaceView: View {
             }
         }
     }
+    private func canvasBottom(_ reader: ReadingView, active: Bool) -> some View {
+        let hud = CanvasHUD.resolve(ocr: pdf.ocrProgress != nil, export: pdf.exportProgress != nil,
+                                    review: !pdf.stagedDiff.hunks.isEmpty, scanning: pdf.copilot.scanning,
+                                    pendingRedactions: pdf.pendingRedactionCount > 0, agentBusy: agent.busy)
+        let suggestion = active && proactiveEnabled && !agent.busy && (hud?.suppressesCopilot != true)
+            ? pdf.canvasCopilotSuggestion : nil
+        let notice = active ? pdf.paragraphNotice : nil
+        let hasCenterContent = active && (hud != nil || suggestion != nil || notice != nil)
+        let complexPage = reader.currentPage.flatMap { page -> UUID? in
+            guard pdf.presentation.theme != .crisp else { return nil }
+            let id = pdf.session.record(for: page).id
+            return reader.themeLayer.complexPages.contains(id) ? id : nil
+        }
+        return HStack(alignment: .bottom, spacing: 8) {
+            if let id = complexPage {
+                let title = reader.themeLayer.isForced(id) ? "此页已手动调色 · 恢复原色" : "此页含复杂图像已保持原色 · 切换反色"
+                Button {
+                    reader.themeLayer.toggle(id); reader.refreshAdornments()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "photo.on.rectangle.angled").font(.caption2)
+                        if !hasCenterContent { Text(title).font(.caption) }
+                    }
+                }.buttonStyle(.plain).modifier(FloatingBar())
+                    .help(title).accessibilityLabel(title)
+                    .fixedSize()
+            }
+            if hasCenterContent {
+                VStack(spacing: 5) {
+                    if let suggestion {
+                        CopilotCapsule(suggestion: suggestion, accept: pdf.activateCopilotSuggestion, dismiss: pdf.copilot.muteSession)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    if let notice {
+                        CanvasParagraphNotice(notice: notice, compact: hud != nil) { pdf.paragraphNotice = nil }
+                    }
+                    mainHUD(hud)
+                }.frame(maxWidth: .infinity)
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    @ViewBuilder private func mainHUD(_ hud: CanvasHUD?) -> some View {
+        switch hud {
+        case .ocr:
+            if let progress = pdf.ocrProgress {
+                HStack(spacing: 10) {
+                    ProgressView(value: Double(progress.current), total: Double(progress.total)).frame(width: 68)
+                    Text("识别页面 \(progress.current) / \(progress.total)").font(.callout.monospacedDigit())
+                    Button("取消") { pdf.cancelBatchOCR() }.buttonStyle(.bordered)
+                }.modifier(FloatingBar())
+            }
+        case .export:
+            if let progress = pdf.exportProgress {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("正在固化导出第 \(progress.current) / \(progress.total) 页…").font(.callout.monospacedDigit())
+                    Button("取消") { pdf.cancelExport() }.buttonStyle(.bordered)
+                }.modifier(FloatingBar())
+            }
+        case .review:
+            StagedDiffReviewBar(pdf: pdf)
+        case .scanning:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在本机查找同类脱敏项…").font(.caption)
+            }.modifier(FloatingBar())
+        case .pendingRedactions:
+            HStack(spacing: 10) {
+                Image(systemName: "eye.slash.fill").foregroundStyle(.red)
+                Text("已标记 \(pdf.pendingRedactionCount) 处待真脱敏区域 · 普通保存仍保留底层原文").font(.caption)
+                Button("导出真脱敏副本") { pdf.exportRedactedCopy() }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+            }.modifier(FloatingBar())
+        case .agentBusy:
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(agent.liveAction.isEmpty ? "文档助手正在处理…" : agent.liveAction).font(.callout)
+                Button("停止") { agent.stop() }.buttonStyle(.bordered)
+            }.modifier(FloatingBar())
+        case nil:
+            EmptyView()
+        }
+    }
 }
+
+enum CanvasHUD: Equatable {
+    case ocr, export, review, scanning, pendingRedactions, agentBusy
+
+    static func resolve(ocr: Bool, export: Bool, review: Bool, scanning: Bool,
+                        pendingRedactions: Bool, agentBusy: Bool) -> Self? {
+        if ocr { return .ocr }
+        if export { return .export }
+        if review { return .review }
+        if scanning { return .scanning }
+        if pendingRedactions { return .pendingRedactions }
+        if agentBusy { return .agentBusy }
+        return nil
+    }
+
+    var suppressesCopilot: Bool { self == .ocr || self == .export || self == .review }
+}
+struct CanvasParagraphNotice: View {
+    let notice: String
+    let compact: Bool
+    let dismiss: () -> Void
+
+    var body: some View {
+        Button(action: dismiss) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(DesignTokens.warning)
+                Text(verbatim: notice).foregroundStyle(DesignTokens.warning)
+                    .lineLimit(compact ? 1 : nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "xmark").font(.caption2)
+                    .fixedSize()
+            }.font(.caption)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, compact ? 8 : 12).padding(.vertical, compact ? 3 : 7)
+        .modifier(StudioFloatingSurface(cornerRadius: 13))
+        .help(notice).accessibilityLabel(notice).accessibilityHint("关闭段落提示")
+    }
+}
+
 struct PDFCanvas: NSViewRepresentable {
     let pdf: PDFController
     let reader: ReadingView

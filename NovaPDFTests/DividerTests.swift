@@ -25,6 +25,19 @@ final class DividerTests: XCTestCase {
         func handle(_ direction: CGFloat) throws -> DividerHandle {
             try XCTUnwrap(handles(in: root).first { $0.direction == direction })
         }
+        func assertRightSeam(file: StaticString = #filePath, line: UInt = #line) throws {
+            let h = try handle(-1)
+            let lineBounds = h.convert(h.renderedLineRect, to: root)
+            let viewportBounds = pdf.view.convert(pdf.view.bounds, to: root)
+            let panelLeft = root.bounds.maxX - h.paneWidth
+            XCTAssertEqual(panelLeft - viewportBounds.maxX, 1, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(lineBounds.midX, panelLeft, accuracy: 1, file: file, line: line)
+            let y = lineBounds.midY
+            // At both sides of the 8 pt handle, hit testing returns to the owning pane.
+            let canvasHit = root.hitTest(NSPoint(x: lineBounds.midX - 6, y: y))
+            XCTAssertTrue(canvasHit === pdf.view || canvasHit?.isDescendant(of: pdf.view) == true, file: file, line: line)
+            XCTAssertFalse(root.hitTest(NSPoint(x: lineBounds.midX + 6, y: y)) === h, file: file, line: line)
+        }
         func drag(_ handle: DividerHandle, by dx: CGFloat) throws {
             let start = handle.convert(NSPoint(x: 1, y: handle.bounds.midY), to: nil)
             let rootPoint = root.convert(start, from: nil)
@@ -34,7 +47,14 @@ final class DividerTests: XCTestCase {
                     modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
                 window.sendEvent(event)
-                settle()
+                if type == .leftMouseDragged {
+                    // Check the first layout following the event, without waiting for a spring transition.
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.025))
+                    root.layoutSubtreeIfNeeded()
+                    if handle.direction < 0 { try assertRightSeam() }
+                } else {
+                    settle()
+                }
             }
         }
         settle()
@@ -46,6 +66,11 @@ final class DividerTests: XCTestCase {
         XCTAssertEqual(pdf.view.bounds.width, initial - 150, accuracy: 1)
         try drag(handle(-1), by: -700)
         XCTAssertEqual(pdf.view.bounds.width, 320, accuracy: 1)
+        try assertRightSeam()
+        try drag(handle(-1), by: 900)
+        XCTAssertEqual(try handle(-1).paneWidth, 280, accuracy: 1)
+        try assertRightSeam()
+        try drag(handle(-1), by: -900)
         pdf.inspectorVisible = false
         settle()
         XCTAssertEqual(handles(in: root).count, 1)
@@ -78,6 +103,18 @@ final class DividerTests: XCTestCase {
         }
     }
 
+    @MainActor func testCompactParagraphNoticeKeepsTheSameHeightForLongMessages() {
+        func height(_ message: String, compact: Bool) -> CGFloat {
+            NSHostingView(rootView: CanvasParagraphNotice(notice: message, compact: compact, dismiss: {})
+                .frame(width: 212)).fittingSize.height
+        }
+
+        let short = "段落已重新排版"
+        let long = String(repeating: "段落中有无法在原稿中完整显示的文字。", count: 8)
+        XCTAssertEqual(height(short, compact: true), height(long, compact: true), accuracy: 1)
+        XCTAssertGreaterThan(height(long, compact: false), height(long, compact: true) + 12)
+    }
+
     @MainActor func testRenderedDividerContrastInBothAppearances() throws {
         let handle = DividerHandle(frame: NSRect(x: 0, y: 0, width: 8, height: 80))
         func luminance(_ color: NSColor) throws -> CGFloat {
@@ -96,7 +133,7 @@ final class DividerTests: XCTestCase {
                 let image = try XCTUnwrap(surface.bitmapImageRepForCachingDisplay(in: surface.bounds))
                 surface.cacheDisplay(in: surface.bounds, to: image)
                 let scale = CGFloat(image.pixelsWide) / handle.bounds.width
-                let line = try luminance(XCTUnwrap(image.colorAt(x: Int(4.5 * scale), y: image.pixelsHigh / 8)))
+                let line = try luminance(XCTUnwrap(image.colorAt(x: Int(handle.renderedLineRect.midX * scale), y: image.pixelsHigh / 8)))
                 let background = try luminance(XCTUnwrap(image.colorAt(x: 0, y: image.pixelsHigh / 8)))
                 let ratio = (max(line, background) + 0.05) / (min(line, background) + 0.05)
                 XCTAssertGreaterThan(ratio, increased ? 7 : 3)

@@ -148,7 +148,8 @@ enum SensitiveCategory: String, CaseIterable, Hashable, Sendable {
 
 extension PDFController {
     var canvasCopilotSuggestion: ProactiveCopilot.Suggestion? {
-        guard canPerformPrimaryActions, isAgentBusy?() != true, comparison == nil, !presentation.pageStudio, !presentation.palette,
+        guard canPerformPrimaryActions, isAgentBusy?() != true, ocrProgress == nil, exportProgress == nil,
+              comparison == nil, !presentation.pageStudio, !presentation.palette,
               presentation.inlineEdit == nil, inline == nil, sheet == nil, draft == nil,
               stagedDiff.hunks.isEmpty, let visible = copilot.visible else { return nil }
         if case .changes = visible { return nil }

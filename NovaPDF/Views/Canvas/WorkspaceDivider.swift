@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WorkspaceDivider: NSViewRepresentable {
     static let thickness: CGFloat = 1
+    static let hitWidth: CGFloat = 8
     let width: CGFloat
     let direction: CGFloat
     let resize: (CGFloat) -> Void
@@ -61,11 +62,20 @@ final class DividerHandle: NSView {
         needsLayout = true
     }
 
+    var renderedLineRect: CGRect {
+        let width = WorkspaceDivider.thickness
+        let centered = CGRect(x: bounds.midX - width / 2, y: bounds.minY, width: width, height: bounds.height)
+        // Keep the 1 pt ink on full backing pixels in standard and Retina windows.
+        var pixels = convertToBacking(centered)
+        pixels.origin.x.round()
+        return convertFromBacking(pixels)
+    }
+
     override func layout() {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        glow.frame = CGRect(x: floor(bounds.midX), y: 0, width: 1, height: bounds.height)
+        glow.frame = renderedLineRect
         CATransaction.commit()
     }
 
@@ -113,6 +123,6 @@ final class DividerHandle: NSView {
         let ink = active ? (dark ? DesignTokens.rgb(0x6E97FF) : DesignTokens.rgb(0x2854D6))
                          : NSColor(srgbRed: shade, green: shade, blue: shade, alpha: 1)
         ink.setFill()
-        NSRect(x: floor(bounds.midX), y: bounds.minY, width: 1, height: bounds.height).fill()
+        renderedLineRect.fill()
     }
 }

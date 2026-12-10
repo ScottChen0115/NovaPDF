@@ -107,6 +107,32 @@ final class ProactiveCopilotTests: XCTestCase {
         XCTAssertTrue(sent.isEmpty)
     }
 
+    func testCanvasHUDResolvesExactlyOneWinnerForEveryOverlap() {
+        let ordered: [CanvasHUD] = [.ocr, .export, .review, .scanning, .pendingRedactions, .agentBusy]
+        for mask in 0..<(1 << ordered.count) {
+            func has(_ bit: Int) -> Bool { mask & (1 << bit) != 0 }
+            let winner = CanvasHUD.resolve(ocr: has(0), export: has(1), review: has(2),
+                                           scanning: has(3), pendingRedactions: has(4), agentBusy: has(5))
+            let index = ordered.indices.first(where: has)
+            XCTAssertEqual(winner, index.map { ordered[$0] }, "mask: \(mask)")
+            XCTAssertEqual(winner?.suppressesCopilot ?? false, index.map { $0 <= 2 } ?? false)
+        }
+    }
+
+    @MainActor func testProgressTemporarilyHidesCanvasCopilotWithoutConsumingSuggestion() throws {
+        let pdf = try fixture()
+        pdf.copilot.didMarkSensitiveRegion(.email)
+        XCTAssertEqual(pdf.canvasCopilotSuggestion, .redact(.email))
+        pdf.ocrProgress = (1, 3)
+        XCTAssertNil(pdf.canvasCopilotSuggestion)
+        pdf.exportProgress = (2, 3)
+        pdf.ocrProgress = nil
+        XCTAssertNil(pdf.canvasCopilotSuggestion)
+        XCTAssertEqual(pdf.copilot.visible, .redact(.email))
+        pdf.exportProgress = nil
+        XCTAssertEqual(pdf.canvasCopilotSuggestion, .redact(.email))
+    }
+
     @MainActor private func fixture() throws -> PDFController {
         let bytes = RawLayoutFixture.data(streams: [RawLayoutFixture.textPage([
             (50, 700, 14, "First selected sentence"), (50, 650, 14, "Second selected sentence"),
