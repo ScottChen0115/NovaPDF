@@ -50,7 +50,7 @@ final class HighZoomThemeTests: XCTestCase {
         let page = try makeTextPageWithAnnotations()
         let tileRegion = CGRect(x: 0, y: 80, width: 120, height: 80)
         // 6.0x scale (300% zoom on 2x Retina) exceeds the old 3.0x cap.
-        let frame = try PaperThemeRenderer.render(page, theme: .ink, scale: 6.0, force: false, clipDisplayRect: tileRegion)
+        let frame = try PaperThemeRenderer.render(page, theme: .smart, scale: 6.0, force: false, clipDisplayRect: tileRegion)
         let image = try XCTUnwrap(frame.pixels)
         XCTAssertEqual(Double(image.width), 720, accuracy: 2)
         XCTAssertEqual(Double(image.height), 480, accuracy: 2)
@@ -58,12 +58,12 @@ final class HighZoomThemeTests: XCTestCase {
 
     @MainActor func testNeutralFreeTextBlendsIntoDarkThemeWithoutWhitePatch() throws {
         let page = try makeTextPageWithAnnotations()
-        let frame = try PaperThemeRenderer.render(page, theme: .ink, scale: 1.0, force: false)
+        let frame = try PaperThemeRenderer.render(page, theme: .smart, scale: 1.0, force: false)
         let image = try XCTUnwrap(frame.pixels)
 
         // Check empty paper pixel inside the neutral FreeText bounds (x=130, y=72) — must be dark theme paper, NOT white!
         let insideNeutral = try sampleRGB(image, x: 130, y: 72)
-        let expectedPaper = [PaperTheme.ink.paper >> 16, (PaperTheme.ink.paper >> 8) & 255, PaperTheme.ink.paper & 255]
+        let expectedPaper = [PaperTheme.smart.paper >> 16, (PaperTheme.smart.paper >> 8) & 255, PaperTheme.smart.paper & 255]
         for ch in 0..<3 {
             XCTAssertEqual(Double(insideNeutral[ch]), Double(expectedPaper[ch]), accuracy: 4,
                            "Neutral FreeText background must match dark theme paper instead of white patch: \(insideNeutral)")
