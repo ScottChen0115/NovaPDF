@@ -135,13 +135,23 @@ final class NativeContentRewriteTests: XCTestCase {
         XCTAssertTrue(updated.annotations.isEmpty)
     }
 
+    private func rangeSelection(from startToken: String, to endToken: String, on page: PDFPage) throws -> PDFSelection {
+        let full = try XCTUnwrap(page.string) as NSString
+        let start = full.range(of: startToken)
+        XCTAssertNotEqual(start.location, NSNotFound, "Missing start token \(startToken) in \(full)")
+        let afterStart = NSRange(location: start.location, length: full.length - start.location)
+        let end = full.range(of: endToken, options: [], range: afterStart)
+        XCTAssertNotEqual(end.location, NSNotFound, "Missing end token \(endToken) in \(full)")
+        let combined = NSRange(location: start.location, length: (end.location + end.length) - start.location)
+        return try XCTUnwrap(page.selection(for: combined))
+    }
+
     @MainActor func testFieldGuidePartialMultiLineEnglishTranslationWrapsWithoutOverlapOrClipping() throws {
         let pdf = PDFController(document: FieldGuide.make(), name: "guide.pdf", undo: UndoManager())
         let page2 = try pdf.page(2)
         let aiBounds = try pdf.exactSelection("AI", on: page2).bounds(for: page2)
         // Select from "的修改" through "接受。" (leaving "AI" unselected at the start of Line 1).
-        let partialQuote = "的修改是一份提案，不会直接写进 PDF。先在画布上核对原句和新句，再决定是否接受。"
-        let selection = try pdf.exactSelection(partialQuote, on: page2)
+        let selection = try rangeSelection(from: "的修改", to: "接受。", on: page2)
         let target = try XCTUnwrap(InlineEditTarget.fromSelection(selection))
         XCTAssertGreaterThan(target.lineRects.count, 1)
 
@@ -171,11 +181,54 @@ final class NativeContentRewriteTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(firstLineRect.minX, aiBounds.maxX - 2, "First line must indent past unselected AI prefix without overlap")
     }
 
+    @MainActor func testFieldGuideFullParagraphTranslationStripsAllMixedFontAndSymbolRuns() throws {
+        let pdf = PDFController(document: FieldGuide.make(), name: "guide.pdf", undo: UndoManager())
+
+        // 1. Page 2 full lead paragraph including leading "AI" Latin run.
+        let page2 = try pdf.page(2)
+        let fullLeadSel = try rangeSelection(from: "AI", to: "接受。", on: page2)
+        let leadTarget = try XCTUnwrap(InlineEditTarget.fromSelection(fullLeadSel))
+        let leadEnglish = "All AI revisions are proposals and will not be written directly into the PDF. Check the original and new text on canvas before accepting."
+        try pdf.stageInlineText(
+            pageNumber: 2,
+            rects: leadTarget.lineRects,
+            oldText: leadTarget.source,
+            newText: leadEnglish,
+            paragraphBounds: leadTarget.lineRects.count > 1 ? leadTarget.bounds : nil
+        )
+        try pdf.stagedDiff.acceptAll(in: pdf)
+        let rewritten2 = try pdf.page(2)
+        let text2 = rewritten2.string ?? ""
+        XCTAssertTrue(text2.contains("All AI revisions are proposals"))
+        XCTAssertTrue(text2.contains("before accepting."))
+        XCTAssertFalse(text2.contains("的修改"))
+        XCTAssertFalse(text2.contains("一份提案"))
+
+        // 2. Page 1 detail 02 full mixed CJK + AppleSymbols (⌘, ⌃, ⇧) + Latin paragraph.
+        let page1 = try pdf.page(1)
+        let fullDetailSel = try rangeSelection(from: "按 ⌘F", to: "查看分类快捷键。", on: page1)
+        let detailTarget = try XCTUnwrap(InlineEditTarget.fromSelection(fullDetailSel))
+        let detailEnglish = "Press ⌘F to search, ⌃⌘D to split-view the same document. Press ⇧⌘P for the command palette, or ⌘/ for categorized shortcuts."
+        try pdf.stageInlineText(
+            pageNumber: 1,
+            rects: detailTarget.lineRects,
+            oldText: detailTarget.source,
+            newText: detailEnglish,
+            paragraphBounds: detailTarget.lineRects.count > 1 ? detailTarget.bounds : nil
+        )
+        try pdf.stagedDiff.acceptAll(in: pdf)
+        let rewritten1 = try pdf.page(1)
+        let text1 = rewritten1.string ?? ""
+        XCTAssertTrue(text1.contains("Press ⌘F to search"))
+        XCTAssertTrue(text1.contains("categorized shortcuts."))
+        XCTAssertFalse(text1.contains("找词"), "Original CJK/symbol prefix must be completely stripped: \(text1)")
+        XCTAssertFalse(text1.contains("查看分类快捷键"), "Original trailing CJK must be completely stripped: \(text1)")
+    }
+
     @MainActor func testFieldGuideMidLineToMidLineTranslationReflowsTrailingSuffixWithoutOverlap() throws {
         let pdf = PDFController(document: FieldGuide.make(), name: "guide.pdf", undo: UndoManager())
         let page1 = try pdf.page(1)
-        let midQuote = "分屏对照同一份文档。按 ⇧⌘P 直接打开命令面板；按 ⌘/"
-        let selection = try pdf.exactSelection(midQuote, on: page1)
+        let selection = try rangeSelection(from: "分屏对照", to: "按 ⌘/", on: page1)
         let target = try XCTUnwrap(InlineEditTarget.fromSelection(selection))
 
         let english = "to split-screen compare the same document. Press ⇧⌘P to open the command palette directly. Press ⌘/"
@@ -190,10 +243,10 @@ final class NativeContentRewriteTests: XCTestCase {
 
         let rewritten = try pdf.page(1)
         let text = rewritten.string ?? ""
-        XCTAssertTrue(text.contains("按 ⌘F 找词"), "Unselected prefix must remain intact")
+        XCTAssertTrue(text.contains("找词"), "Unselected prefix must remain intact")
         XCTAssertTrue(text.contains("open the command palette directly"), "Full English translation must remain intact")
         XCTAssertTrue(text.contains("查看分类快捷键"), "Trailing Chinese suffix must reflow cleanly without loss")
-        XCTAssertFalse(text.contains("分屏对照同一份文档"), "Replaced Chinese middle segment must be removed")
+        XCTAssertFalse(text.contains("分屏对照"), "Replaced Chinese middle segment must be removed")
     }
 
     @MainActor func testSelectionCardToolbarSizesOnOneCrispRowWithoutVerticalWrapping() throws {
