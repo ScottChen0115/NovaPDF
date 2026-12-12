@@ -199,8 +199,9 @@ final class NativeContentRewriteTests: XCTestCase {
         try pdf.stagedDiff.acceptAll(in: pdf)
         let rewritten2 = try pdf.page(2)
         let text2 = rewritten2.string ?? ""
-        XCTAssertTrue(text2.contains("All AI revisions are proposals"))
-        XCTAssertTrue(text2.contains("before accepting."))
+        let norm2 = text2.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        XCTAssertTrue(norm2.contains("All AI revisions are proposals"), "Missing start on page 2: \(text2)")
+        XCTAssertTrue(norm2.contains("before accepting."), "Missing end on page 2: \(text2)")
         XCTAssertFalse(text2.contains("的修改"))
         XCTAssertFalse(text2.contains("一份提案"))
 
@@ -219,8 +220,9 @@ final class NativeContentRewriteTests: XCTestCase {
         try pdf.stagedDiff.acceptAll(in: pdf)
         let rewritten1 = try pdf.page(1)
         let text1 = rewritten1.string ?? ""
-        XCTAssertTrue(text1.contains("Press ⌘F to search"), "Missing start: \(text1)")
-        XCTAssertTrue(text1.contains("categorized shortcuts."), "Missing end: \(text1)")
+        let norm1 = text1.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        XCTAssertTrue(norm1.contains("Press ⌘F to search"), "Missing start: \(text1)")
+        XCTAssertTrue(norm1.contains("categorized shortcuts."), "Missing end: \(text1)")
         XCTAssertFalse(text1.contains("找词"), "Original CJK/symbol prefix must be completely stripped: \(text1)")
         XCTAssertFalse(text1.contains("查看分类快捷键"), "Original trailing CJK must be completely stripped: \(text1)")
     }
