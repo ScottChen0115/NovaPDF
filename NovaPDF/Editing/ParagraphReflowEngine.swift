@@ -126,15 +126,20 @@ extension PDFController {
     func paragraphDraft(page: PDFPage, target: ParagraphEditTarget,
                         existing: PDFAnnotation? = nil) -> (InlineDraft, TextFormat) {
         let line = target.lineRects.first ?? target.bounds
-        let attributed = page.selection(for: line)?.attributedString
-        let attributes = (attributed?.length ?? 0) > 0 ? attributed?.attributes(at: 0, effectiveRange: nil) : nil
+        let selection = page.selection(for: line)
         let paper = PageRendering.paper(on: page, near: line)
-        let color = existing?.fontColor ?? attributes?[.foregroundColor] as? NSColor
-            ?? PageRendering.lettering(on: page, in: line, paper: paper)
-        var format = TextFormat(font: existing?.font ?? attributes?[.font] as? NSFont, color: color, height: line.height)
-        if let existing, let data = ParagraphReflowMetadata.read(existing) { format.size = data.baseFontSize }
+        var format: TextFormat
+        if let existing {
+            format = TextFormat(font: existing.font, color: existing.fontColor, height: line.height)
+            if let data = ParagraphReflowMetadata.read(existing) { format.size = data.baseFontSize }
+        } else {
+            format = PDFFontMatcher.resolveFormat(
+                page: page, selection: selection, rect: line, textHint: target.text
+            ).format
+        }
         let draft = InlineDraft(page: page, bounds: target.bounds, text: target.text, paper: paper,
-                                existing: existing, initialFormat: format, paragraph: target)
+                                existing: existing, initialFormat: format, paragraph: target,
+                                isOriginalEdit: existing == nil)
         return (draft, format)
     }
 
@@ -160,9 +165,18 @@ extension PDFController {
         }
         var fitted = format
         fitted.size = layout.fontSize
-        let text = textObject(newText, bounds: layout.displayedBounds.applying(geometry.toDisplay.inverted()).standardized, format: fitted)
+        let baselineSpacing = max(fitted.size, min(max(0, height) * (layout.fontSize / max(1, format.size)), fitted.size * 1.4))
+        let lineSpacing = max(0, baselineSpacing - fitted.size * 1.05)
+        let text = VectorFreeTextAnnotation(
+            bounds: layout.displayedBounds.applying(geometry.toDisplay.inverted()).standardized,
+            text: newText,
+            font: fitted.font,
+            fontColor: fitted.color,
+            lineSpacing: lineSpacing,
+            rotation: geometry.rotation
+        )
+        text.tag("text")
         text.userName = group
-        text.setValue(geometry.rotation, forAnnotationKey: .init(rawValue: "/Rotate"))
         ParagraphReflowEngine.applyFont(fitted.font, to: text)
         try ParagraphReflowMetadata(originalReplacementText: newText, baseFontSize: format.size,
                                     preferredLineHeight: height).write(to: text)

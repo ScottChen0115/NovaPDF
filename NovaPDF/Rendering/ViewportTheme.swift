@@ -25,8 +25,11 @@ import Observation
 }
 
 @MainActor @Observable final class ViewportTheme {
+    struct TileKey: Hashable {
+        let x: Int, y: Int, w: Int, h: Int
+    }
     struct Key: Hashable {
-        let id: UUID, revision: Int, theme: PaperTheme, scale: Int, forced: Bool
+        let id: UUID, revision: Int, theme: PaperTheme, scale: Int, forced: Bool, tile: TileKey?
     }
     private let worker = PageWorker()
     @ObservationIgnored private var jobs = [Key: Task<Void, Never>]()
@@ -39,10 +42,40 @@ import Observation
     func isForced(_ id: UUID) -> Bool { forced.contains(id) }
     func toggle(_ id: UUID) { if !forced.insert(id).inserted { forced.remove(id) } }
 
-    private func key(for page: PDFPage, in view: ReadingView, pdf: PDFController) -> Key {
+    private func renderPlan(for page: PDFPage, in view: ReadingView, pdf: PDFController) -> (key: Key, clipDisplayRect: CGRect?, pageRect: CGRect) {
         let r = pdf.session.record(for: page)
-        let scale = min(6, max(2, Int(ceil(view.scaleFactor * (view.window?.backingScaleFactor ?? 2) * 2))))
-        return Key(id: r.id, revision: r.revision, theme: pdf.presentation.theme, scale: scale, forced: forced.contains(r.id))
+        let backing = view.window?.backingScaleFactor ?? 2
+        // Scale encoded in half-step units (2 -> 1.0x, 6 -> 3.0x, 20 -> 10.0x).
+        let scaleUnits = min(20, max(2, Int(ceil(view.scaleFactor * backing * 2))))
+        let cropBox = page.bounds(for: .cropBox)
+        if scaleUnits > 6, let geometry = try? PageGeometryEngine(page) {
+            let visibleInPage = view.convert(view.bounds, to: page).intersection(cropBox)
+            if !visibleInPage.isEmpty {
+                let rawDisplay = visibleInPage.applying(geometry.toDisplay).standardized
+                    .insetBy(dx: -48, dy: -48)
+                    .intersection(geometry.displayBounds)
+                if !rawDisplay.isEmpty {
+                    let step: CGFloat = 64
+                    let qMinX = floor(rawDisplay.minX / step) * step
+                    let qMinY = floor(rawDisplay.minY / step) * step
+                    let qMaxX = min(geometry.displayBounds.maxX, ceil(rawDisplay.maxX / step) * step)
+                    let qMaxY = min(geometry.displayBounds.maxY, ceil(rawDisplay.maxY / step) * step)
+                    let quantized = CGRect(x: qMinX, y: qMinY, width: max(1, qMaxX - qMinX), height: max(1, qMaxY - qMinY))
+                        .intersection(geometry.displayBounds)
+                    if !quantized.isEmpty {
+                        let tileKey = TileKey(x: Int(quantized.minX), y: Int(quantized.minY),
+                                              w: Int(quantized.width), h: Int(quantized.height))
+                        let tilePageRect = quantized.applying(geometry.toDisplay.inverted()).standardized
+                        let key = Key(id: r.id, revision: r.revision, theme: pdf.presentation.theme,
+                                      scale: scaleUnits, forced: forced.contains(r.id), tile: tileKey)
+                        return (key, quantized, tilePageRect)
+                    }
+                }
+            }
+        }
+        let key = Key(id: r.id, revision: r.revision, theme: pdf.presentation.theme,
+                      scale: min(scaleUnits, 6), forced: forced.contains(r.id), tile: nil)
+        return (key, nil, cropBox)
     }
 
     private func isLiveEditing(_ page: PDFPage, in view: ReadingView, pdf: PDFController, activeFormEditing: Bool) -> Bool {
@@ -57,7 +90,8 @@ import Observation
             && view.window?.firstResponder is NSTextView && view.field == nil
         var missingVisible = false
         for page in view.visiblePages {
-            let key = key(for: page, in: view, pdf: pdf)
+            let plan = renderPlan(for: page, in: view, pdf: pdf)
+            let key = plan.key
             guard frames[key]?.pixels != nil else {
                 if jobs[key] == nil, !isLiveEditing(page, in: view, pdf: pdf, activeFormEditing: activeFormEditing) {
                     missingVisible = true
@@ -97,15 +131,18 @@ import Observation
             ? [view.currentPage ?? pdf.document.page(at: 0)].compactMap { $0 }
             : view.visiblePages
         for page in pages {
-            let key = key(for: page, in: view, pdf: pdf)
+            let plan = renderPlan(for: page, in: view, pdf: pdf)
+            let key = plan.key
             if isLiveEditing(page, in: view, pdf: pdf, activeFormEditing: activeFormEditing) { continue }
             visible.insert(key)
             if let image = frames[key]?.pixels {
-                let rect = view.convert(page.bounds(for: .cropBox), from: page)
+                let rect = view.convert(plan.pageRect, from: page)
                 view.themeSurface.place(image, key: key, rect: view.themeSurface.convert(rect, from: view))
             } else if frames[key] == nil, jobs[key] == nil, let source = pdf.session.source(for: page) {
+                let clipRect = plan.clipDisplayRect
                 jobs[key] = Task { [weak self, weak view, worker] in
-                    let frame = await worker.themed(source, theme: theme, scale: CGFloat(key.scale)/2, force: key.forced)
+                    let frame = await worker.themed(source, theme: theme, scale: CGFloat(key.scale) / 2,
+                                                    force: key.forced, clipDisplayRect: clipRect)
                     guard let self, !Task.isCancelled else { return }
                     jobs[key] = nil
                     frames[key] = frame ?? ThemeFrame(pixels: nil, complex: true)

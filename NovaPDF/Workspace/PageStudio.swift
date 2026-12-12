@@ -152,6 +152,11 @@ struct CropSheet: View {
                 ForEach(CropScope.allCases) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
             HStack {
+                Button("在画布上框选…") {
+                    pdf.presentation.pageStudio = false
+                    pdf.presentation.cropSession = VisualCropSession(insets: insets, scope: scope)
+                    dismiss()
+                }
                 Button("恢复原边界") {
                     pdf.attempt { try pdf.resetCrop(scope: scope) }
                     dismiss()
@@ -164,7 +169,7 @@ struct CropSheet: View {
                 }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(24).frame(width: 440)
+        .padding(24).frame(width: 480)
     }
 }
 

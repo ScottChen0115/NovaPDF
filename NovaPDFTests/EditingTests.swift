@@ -68,8 +68,10 @@ final class EditingTests: XCTestCase {
         XCTAssertGreaterThan(sample.redComponent - sample.blueComponent, 0.1)
         XCTAssertEqual(try pdf.replacePDFText(pageNumber: 1, target: "ORIGINAL", replacement: "", all: false), 1)
         let editable = try XCTUnwrap(PDFDocument(data: XCTUnwrap(pdf.document.dataRepresentation())))
-        XCTAssertTrue(editable.page(at: 0)?.string?.contains("ORIGINAL") == true)
-        XCTAssertTrue(editable.page(at: 0)?.annotations.contains { $0.novaRole == "mask" } == true)
+        // Native content-stream rewriting removes ORIGINAL directly without slapping mask annotations.
+        XCTAssertFalse(editable.page(at: 0)?.string?.contains("ORIGINAL") == true)
+        XCTAssertTrue(editable.page(at: 0)?.string?.contains("Second line") == true)
+        XCTAssertTrue(editable.page(at: 0)?.annotations.filter { $0.novaRole == "mask" }.isEmpty == true)
         let flat = try XCTUnwrap(PDFDocument(data: PageRendering.flattened(editable)))
         XCTAssertEqual(flat.pageCount, 2)
         let baked = try XCTUnwrap(flat.page(at: 0))
@@ -188,13 +190,13 @@ final class EditingTests: XCTestCase {
     }
     @MainActor func testRotateCropFlattenAndEditableReplacement() async throws {
         let pdf = fixture()
-        let page = try pdf.page(1)
-        page.setBounds(CGRect(x: 12, y: 30, width: 268, height: 172), for: .cropBox)
+        try pdf.page(1).setBounds(CGRect(x: 12, y: 30, width: 268, height: 172), for: .cropBox)
         XCTAssertEqual(try pdf.replacePDFText(pageNumber: 1, target: "ORIGINAL", replacement: "UPDATED", all: false), 1)
-        let text = try await pdf.recognize(page: page).map(\.text).joined(separator: " ")
+        let rewritten = try pdf.page(1)
+        let text = try await pdf.recognize(page: rewritten).map(\.text).joined(separator: " ")
         XCTAssertTrue(text.contains("UPDATED"), text)
         XCTAssertFalse(text.contains("ORIGINAL"), text)
-        page.rotation = 90
+        rewritten.rotation = 90
         let export = try XCTUnwrap(PDFDocument(data: PageRendering.flattened(pdf.document)))
         let baked = try XCTUnwrap(export.page(at: 0))
         XCTAssertEqual(baked.bounds(for: .mediaBox).width, 172, accuracy: 0.1)
@@ -224,11 +226,15 @@ final class EditingTests: XCTestCase {
                     name: "replace_pdf_text",
                     arguments: #"{"page_number":1,"target_text":"ORIGINAL","new_text":"更新","apply_all_pages":true}"#)))
         for n in 1...2 {
-            XCTAssertFalse(try pdf.page(n).annotations.contains { $0.type == "FreeText" && $0.contents == "更新" })
+            XCTAssertFalse((try pdf.page(n).string ?? "").contains("更新"))
+            XCTAssertTrue((try pdf.page(n).string ?? "").contains("ORIGINAL"))
         }
         try pdf.stagedDiff.acceptAll(in: pdf)
         for n in 1...2 {
-            XCTAssertTrue(try pdf.page(n).annotations.contains { $0.type == "FreeText" && $0.contents == "更新" })
+            let text = try pdf.page(n).string ?? ""
+            XCTAssertTrue(text.contains("更新"), "Page \(n) should contain native vector replacement text: \(text)")
+            XCTAssertFalse(text.contains("ORIGINAL"))
+            XCTAssertTrue(try pdf.page(n).annotations.filter { $0.novaRole == "mask" }.isEmpty)
         }
     }
     @MainActor func testInlineNoOpAndEmptyTextDoNotPolluteDocument() throws {

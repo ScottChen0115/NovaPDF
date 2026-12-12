@@ -254,10 +254,12 @@ final class RedactionTests: XCTestCase {
         // Independent readback check
         let reopened = try XCTUnwrap(PDFDocument(url: outURL))
         XCTAssertEqual(reopened.pageCount, 2)
-        // Page 1 must have zero extractable secret text and zero leftover annotations
+        // Page 1 must have zero extractable secret text and zero leftover annotations,
+        // while preserving untouched non-secret vector text on the same page!
         let p1 = try XCTUnwrap(reopened.page(at: 0))
         XCTAssertFalse((p1.string ?? "").contains("CONFIDENTIAL_SECRET_9981"))
-        XCTAssertTrue((p1.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertTrue((p1.string ?? "").contains("Public header on page 1"))
+        XCTAssertEqual(report.selectiveVectorRedactedPageCount, 1)
         XCTAssertTrue(p1.annotations.isEmpty)
 
         // Page 2 (clean page) must preserve crisp selectable vector text!

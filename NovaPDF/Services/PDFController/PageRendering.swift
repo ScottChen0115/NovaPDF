@@ -175,9 +175,7 @@ enum PageRendering {
     }
     static func embedTextLayer(on page: PDFPage, lines: [OCRLine]) throws -> PDFPage {
         let annotations = page.annotations
-        guard !annotations.contains(where: { $0.type == "Widget" || $0.type == "Link" }) else {
-            throw WorkspaceError("含链接或表单控件的扫描页需保留原页，无法嵌入 OCR 文字层。")
-        }
+        let geometry = try PageGeometryEngine(page)
         var mediaBox = page.bounds(for: .mediaBox)
         let storage = NSMutableData()
         guard let consumer = CGDataConsumer(data: storage),
@@ -186,24 +184,32 @@ enum PageRendering {
         let boxData = Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size)
         output.beginPDFPage([kCGPDFContextMediaBox: boxData] as CFDictionary)
         output.saveGState()
-        output.concatenate(page.transform(for: .mediaBox).inverted())
-        let displaysAnnotations = page.displaysAnnotations
-        page.displaysAnnotations = false
-        page.draw(with: .mediaBox, to: output)
-        page.displaysAnnotations = displaysAnnotations
+        if let cgPage = page.pageRef {
+            output.drawPDFPage(cgPage)
+        } else {
+            output.concatenate(page.transform(for: .mediaBox).inverted())
+            let displaysAnnotations = page.displaysAnnotations
+            page.displaysAnnotations = false
+            page.draw(with: .mediaBox, to: output)
+            page.displaysAnnotations = displaysAnnotations
+        }
         output.restoreGState()
         output.saveGState()
+        // Concatenate display-to-page transform so invisible text aligns accurately on 0/90/180/270 rotated scans.
+        output.concatenate(geometry.toDisplay.inverted())
         output.setTextDrawingMode(.invisible)
         for line in lines where !line.text.isEmpty && line.bounds.width > 0 && line.bounds.height > 0 {
-            let fontSize = max(4, min(120, line.bounds.height * 0.85))
+            let displayRect = line.bounds.applying(geometry.toDisplay).standardized
+            guard displayRect.width > 0.5, displayRect.height > 0.5 else { continue }
+            let fontSize = max(4, min(120, displayRect.height * 0.85))
             let font = NSFont(name: "PingFang SC", size: fontSize) ?? NSFont.systemFont(ofSize: fontSize)
             let attributed = NSAttributedString(string: line.text, attributes: [.font: font])
             let ctLine = CTLineCreateWithAttributedString(attributed)
             let ctWidth = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
-            let scaleX = ctWidth > 0 ? line.bounds.width / ctWidth : 1
+            let scaleX = ctWidth > 0 ? displayRect.width / ctWidth : 1
             output.textMatrix = CGAffineTransform(
-                translationX: line.bounds.minX,
-                y: line.bounds.minY + line.bounds.height * 0.12
+                translationX: displayRect.minX,
+                y: displayRect.minY + displayRect.height * 0.12
             ).scaledBy(x: scaleX, y: 1)
             CTLineDraw(ctLine, output)
         }
@@ -216,8 +222,9 @@ enum PageRendering {
         result.setBounds(page.bounds(for: .cropBox), for: .cropBox)
         result.rotation = page.rotation
         for annotation in annotations {
-            guard let copy = annotation.copy() as? PDFAnnotation else { throw WorkspaceError("无法保留扫描页批注。") }
-            result.addAnnotation(copy)
+            if let copy = annotation.copy() as? PDFAnnotation {
+                result.addAnnotation(copy)
+            }
         }
         return result
     }

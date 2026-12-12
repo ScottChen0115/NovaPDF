@@ -58,14 +58,40 @@ struct ThemeFrame: Sendable {
 }
 
 enum PaperThemeRenderer {
-    static func render(_ page: PDFPage, theme: PaperTheme, scale: CGFloat, force: Bool) throws -> ThemeFrame {
+    /// Returns true if an annotation should retain its original un-themed appearance
+    /// (e.g. colored highlights, stamps, chromatic ink/text) rather than adopting the paper/ink theme.
+    static func shouldProtectAnnotation(_ annotation: PDFAnnotation) -> Bool {
+        if annotation.novaRole == "mask" { return false }
+        if annotation.type == "FreeText" {
+            let fg = (annotation.fontColor ?? .black).usingColorSpace(.sRGB) ?? .black
+            let chroma = max(fg.redComponent, fg.greenComponent, fg.blueComponent)
+                - min(fg.redComponent, fg.greenComponent, fg.blueComponent)
+            return chroma > 0.08
+        }
+        return true
+    }
+
+    static func render(_ page: PDFPage, theme: PaperTheme, scale: CGFloat, force: Bool,
+                       clipDisplayRect: CGRect? = nil) throws -> ThemeFrame {
         guard theme != .crisp else { return ThemeFrame(pixels: nil, complex: false) }
         let g = try PageGeometryEngine(page)
         let boundaries = page.pageRef.map(ImageBoundaries.scan) ?? ImageBoundaries()
         if page.pageRef == nil { boundaries.complex = true }
         let complex = boundaries.complex || (!boundaries.images.isEmpty && page.numberOfCharacters == 0)
         guard force || !complex else { return ThemeFrame(pixels: nil, complex: true) }
-        let original = try PageRendering.image(page, scale: scale)
+
+        let targetDisplay = (clipDisplayRect?.intersection(g.displayBounds) ?? g.displayBounds).standardized
+        guard !targetDisplay.isEmpty, targetDisplay.width > 0.5, targetDisplay.height > 0.5 else {
+            return ThemeFrame(pixels: nil, complex: complex)
+        }
+
+        let original: CGImage
+        if clipDisplayRect == nil {
+            original = try PageRendering.image(page, scale: scale)
+        } else {
+            original = try renderDisplayRegion(page, geometry: g, region: targetDisplay, scale: scale)
+        }
+
         let w = original.width, h = original.height
         let ctx = try PageRendering.context(width: w, height: h)
         let rect = CGRect(x: 0, y: 0, width: w, height: h)
@@ -94,15 +120,44 @@ enum PaperThemeRenderer {
             }
         }
         var protected = force && complex ? [] : boundaries.images
-        protected += page.annotations.map(\.bounds)
-        let transform = g.toDisplay.concatenating(.init(scaleX: rect.width / g.displayedSize.width,
-                                                         y: rect.height / g.displayedSize.height))
+        protected += page.annotations.filter(shouldProtectAnnotation).map(\.bounds)
+        let sx = rect.width / targetDisplay.width
+        let sy = rect.height / targetDisplay.height
+        let transform = g.toDisplay
+            .concatenating(.init(translationX: -targetDisplay.minX, y: -targetDisplay.minY))
+            .concatenating(.init(scaleX: sx, y: sy))
         if !protected.isEmpty {
-            ctx.saveGState()
-            ctx.clip(to: protected.map { $0.applying(transform).integral })
-            ctx.draw(original, in: rect)
-            ctx.restoreGState()
+            let clippedRects = protected
+                .map { $0.applying(transform).integral.intersection(rect) }
+                .filter { !$0.isEmpty }
+            if !clippedRects.isEmpty {
+                ctx.saveGState()
+                ctx.clip(to: clippedRects)
+                ctx.draw(original, in: rect)
+                ctx.restoreGState()
+            }
         }
         return ThemeFrame(pixels: ctx.makeImage(), complex: complex)
+    }
+
+    private static func renderDisplayRegion(_ page: PDFPage, geometry: PageGeometryEngine,
+                                            region: CGRect, scale: CGFloat) throws -> CGImage {
+        let factor = min(
+            scale,
+            8192 / max(1, max(region.width, region.height)),
+            sqrt(16_000_000 / max(1, region.width * region.height))
+        )
+        let w = max(1, Int(ceil(region.width * factor)))
+        let h = max(1, Int(ceil(region.height * factor)))
+        let ctx = try PageRendering.context(width: w, height: h)
+        ctx.scaleBy(x: CGFloat(w) / region.width, y: CGFloat(h) / region.height)
+        ctx.setFillColor(NSColor.white.cgColor)
+        ctx.fill(CGRect(origin: .zero, size: region.size))
+        ctx.translateBy(x: -region.minX, y: -region.minY)
+        let rotated = page.bounds(for: .cropBox).applying(page.transform(for: .cropBox)).standardized
+        ctx.translateBy(x: -rotated.minX, y: -rotated.minY)
+        page.draw(with: .cropBox, to: ctx)
+        guard let img = ctx.makeImage() else { throw WorkspaceError("高倍主题瓦片渲染失败。") }
+        return img
     }
 }

@@ -163,6 +163,7 @@ struct WorkspaceView: View {
         }
         .overlay { if active { SmartTableOverlay(pdf: pdf, reader: reader, agent: agent) } }
         .overlay { if active { InlineEditOverlay(pdf: pdf, agent: agent, reader: reader) } }
+        .overlay { if active { VisualCropOverlay(pdf: pdf, reader: reader) } }
         .overlay { if active && pdf.secondary != nil { Rectangle().strokeBorder(DesignTokens.focusRing.opacity(0.48)).allowsHitTesting(false) } }
         .overlay {
             if !agent.liveAction.isEmpty {

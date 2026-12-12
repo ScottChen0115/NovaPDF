@@ -48,13 +48,28 @@ extension PDFController {
     func delete(_ item: PDFAnnotation) throws { try exchange(removing: group(item), adding: [], title: "删除批注") }
     func recolor(_ item: PDFAnnotation, ink: Ink) throws {
         try checkEditing()
-        let items = group(item).filter { $0.isMarkup || ["Text", "Ink", "Square"].contains($0.type ?? "") }
-        let old = items.map(\.color)
+        let supportedTypes: Set<String> = ["Text", "Ink", "Square", "Circle", "Line", "FreeText"]
+        let items = group(item).filter { $0.isMarkup || supportedTypes.contains($0.type ?? "") }
+        let snapshots = items.map { (annotation: $0, color: $0.color, fontColor: $0.fontColor) }
         guard !items.isEmpty else { return }
         edit("更改颜色", pages: items.compactMap(\.page)) {
-            for a in items { a.color = ink.color }
+            for a in items {
+                if a.type == "FreeText" {
+                    a.fontColor = ink.color
+                } else if a.novaRole == "highlighterPen" {
+                    a.color = ink.color.withAlphaComponent(0.42)
+                } else {
+                    a.color = ink.color
+                }
+            }
         } revert: {
-            for (a, c) in zip(items, old) { a.color = c }
+            for snap in snapshots {
+                if snap.annotation.type == "FreeText" {
+                    snap.annotation.fontColor = snap.fontColor
+                } else {
+                    snap.annotation.color = snap.color
+                }
+            }
         }
     }
     func comment(_ item: PDFAnnotation, text: String) throws {

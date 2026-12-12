@@ -84,10 +84,14 @@ final class StagedDiffStore {
         guard let hunk = activeHunk else { return }
         try validate(in: pdf)
         let orderRevision = pdf.session.orderRevision
+        let isReorderOperation: Bool = {
+            if case let .organize(op, _, _) = hunk.kind { return op == "delete" || op == "move" }
+            return false
+        }()
         try pdf.applyStagedHunks([hunk])
-        // A reorder invalidates every numerically anchored proposal. Refuse those
-        // old hunks rather than retargeting them to whichever page moved into place.
-        if pdf.session.orderRevision == orderRevision { basedOnRevision = pdf.revision }
+        // A reorder (delete/move) invalidates every numerically anchored proposal.
+        // In-place native page content rewrites preserve page indices and keep remaining hunks valid.
+        if !isReorderOperation || pdf.session.orderRevision == orderRevision { basedOnRevision = pdf.revision }
         rejectCurrent()
     }
 
@@ -231,10 +235,14 @@ extension PDFController {
         var decoratedRoles = Set<String>()
         var overflows = false
         var someReflow = false
+        var usedScannedFallback = false
         var oldOutline: OutlineSnapshot?
         var nextOutline: OutlineSnapshot?
         var replacedAreas = [Int: [CGRect]]()
         var newRedactions = [Int: [CGRect]]()
+        var nativeEditsByPage = [ObjectIdentifier: (page: PDFPage, edits: [NativeTextEdit])]()
+        var nativeEditPageOrder = [ObjectIdentifier]()
+
         for hunk in hunks {
             if case .redaction(let rects, _) = hunk.kind {
                 newRedactions[hunk.pageNumber, default: []].append(contentsOf: rects)
@@ -279,6 +287,45 @@ extension PDFController {
                         item.bounds.contains(CGPoint(x: rect.midX, y: rect.midY))
                     }
                 }) else { throw WorkspaceError("该处文字已被另一项编辑替换。") }
+
+                if document.allowsDocumentAssembly {
+                    let editItem: NativeTextEdit
+                    if let paragraphBounds {
+                        try validate([paragraphBounds], protectingContent: true)
+                        let target = ParagraphEditTarget(bounds: paragraphBounds, lineRects: rects, text: oldText)
+                        let (_, style) = paragraphDraft(page: page, target: target)
+                        editItem = NativeTextEdit(
+                            targetRects: rects,
+                            newText: replacement,
+                            format: style,
+                            paragraphBounds: paragraphBounds,
+                            originalTargetText: oldText
+                        )
+                        someReflow = true
+                    } else {
+                        let selection = page.selection(for: first)
+                        let resolved = PDFFontMatcher.resolveFormat(
+                            page: page, selection: selection, rect: first, textHint: oldText
+                        )
+                        editItem = NativeTextEdit(
+                            targetRects: rects,
+                            newText: replacement,
+                            format: resolved.format,
+                            baselineOrigin: resolved.baselineOrigin,
+                            originalTargetText: oldText
+                        )
+                    }
+                    let key = ObjectIdentifier(page)
+                    if nativeEditsByPage[key] == nil {
+                        nativeEditPageOrder.append(key)
+                        nativeEditsByPage[key] = (page, [editItem])
+                    } else {
+                        nativeEditsByPage[key]?.edits.append(editItem)
+                    }
+                    continue
+                }
+
+                // Fallback only when the PDF restricts document assembly.
                 if let paragraphBounds {
                     try validate([paragraphBounds], protectingContent: true)
                     let target = ParagraphEditTarget(bounds: paragraphBounds, lineRects: rects, text: oldText)
@@ -290,18 +337,14 @@ extension PDFController {
                     continue
                 }
                 let selection = page.selection(for: first)
-                let attributes = selection?.attributedString
-                let attr = (attributes?.length ?? 0) > 0 ? attributes?.attributes(at: 0, effectiveRange: nil) : nil
+                let resolved = PDFFontMatcher.resolveFormat(page: page, selection: selection, rect: first, textHint: oldText)
                 let paper = PageRendering.paper(on: page, near: first)
-                let color = attr?[.foregroundColor] as? NSColor ?? PageRendering.lettering(on: page, in: first, paper: paper)
-                let format = TextFormat(font: attr?[.font] as? NSFont, color: color, height: first.height)
-                let draft = InlineDraft(page: page, bounds: first, text: replacement, paper: paper, initialFormat: format)
-                let objects = replacementObjects(draft, format: format)
+                let draft = InlineDraft(page: page, bounds: first, text: replacement, paper: paper, initialFormat: resolved.format)
+                let objects = replacementObjects(draft, format: resolved.format)
                 guard let group = objects.last?.1.userName, objects.count >= 2 else {
                     throw WorkspaceError("不能为建议编辑创建可靠的底色遮罩。")
                 }
                 inserts += objects
-                // Append masks before their text to preserve overlay z-order.
                 let textObject = inserts.removeLast()
                 for rect in rects.dropFirst() {
                     let mask = rectangle(rect.insetBy(dx: -0.6, dy: -0.6),
@@ -436,21 +479,82 @@ extension PDFController {
             }
         }
 
-        let insertions = inserts.flatMap { page, item in [(page, item)] + (item.popup.map { [(page, $0)] } ?? []) }
-        let removedItems = removals.flatMap { [$0] + ($0.popup.map { [$0] } ?? []) }
+        // Execute native vector content-stream rewrites after all validations pass.
+        var pageReplacements = [ObjectIdentifier: PDFPage]()
+        var annotationRemap = [ObjectIdentifier: PDFAnnotation]()
+        for key in nativeEditPageOrder {
+            guard let entry = nativeEditsByPage[key] else { continue }
+            let result = try PDFContentRewriter.replaceText(on: entry.page, edits: entry.edits)
+            overflows = overflows || result.overflow
+            usedScannedFallback = usedScannedFallback || result.usedScannedFallback
+            pageReplacements[key] = result.page
+            let oldAnnots = entry.page.annotations
+            let newAnnots = result.page.annotations
+            if oldAnnots.count == newAnnots.count {
+                for (oldItem, newItem) in zip(oldAnnots, newAnnots) {
+                    annotationRemap[ObjectIdentifier(oldItem)] = newItem
+                }
+            }
+        }
+
+        func mappedPage(_ page: PDFPage) -> PDFPage {
+            pageReplacements[ObjectIdentifier(page)] ?? page
+        }
+        func mappedAnnotation(_ item: PDFAnnotation) -> PDFAnnotation {
+            annotationRemap[ObjectIdentifier(item)] ?? item
+        }
+
+        let remappedInserts = inserts.map { (mappedPage($0.0), $0.1) }
+        let remappedRemovals = removals.map(mappedAnnotation)
+        let remappedUpdates = annotationEdits.map { (mappedAnnotation($0.0), $0.1, $0.2) }
+        let remappedCrops = crops.map { (page: mappedPage($0.page), before: $0.before, after: $0.after) }
+        let remappedRotations = rotations.map { (page: mappedPage($0.page), before: $0.before, after: $0.after) }
+
+        if !pageReplacements.isEmpty {
+            let currentOutline = oldOutline ?? OutlineSnapshot.capture(document.outlineRoot)
+            let baseTargetOutline = nextOutline ?? currentOutline
+            if !currentOutline.roots.isEmpty || nextOutline != nil {
+                func remapNode(_ node: OutlineSnapshot.Node) -> OutlineSnapshot.Node {
+                    let next = node.page.flatMap { pageReplacements[ObjectIdentifier($0)] }
+                    return .init(title: node.title, page: next ?? node.page, point: node.point, children: node.children.map(remapNode))
+                }
+                if oldOutline == nil { oldOutline = currentOutline }
+                nextOutline = OutlineSnapshot(roots: baseTargetOutline.roots.map(remapNode))
+            }
+        }
+
+        let finalOrderChange: (before: [PDFPage], after: [PDFPage])?
+        if let existingOrder = orders {
+            let deletedPages = Set(existingOrder.before).subtracting(existingOrder.after)
+            let nativePages = Set(nativeEditsByPage.values.map(\.page))
+            guard deletedPages.isDisjoint(with: nativePages) else {
+                throw WorkspaceError("删除页面与其他建议冲突，请分开审阅。")
+            }
+            finalOrderChange = (existingOrder.before, existingOrder.after.map(mappedPage))
+        } else if !pageReplacements.isEmpty {
+            let before = (0..<count).compactMap(document.page(at:))
+            finalOrderChange = (before, before.map(mappedPage))
+        } else {
+            finalOrderChange = nil
+        }
+
+        let insertions = remappedInserts.flatMap { page, item in [(page, item)] + (item.popup.map { [(page, $0)] } ?? []) }
+        let removedItems = remappedRemovals.flatMap { [$0] + ($0.popup.map { [$0] } ?? []) }
         let removedIDs = Set(removedItems.map(ObjectIdentifier.init))
-        let updates = annotationEdits
+        let updates = remappedUpdates
         let outlineBefore = oldOutline
         let outlineAfter = nextOutline
-        let cropChanges = crops
-        let rotationChanges = rotations
-        let orderChange = orders
-        let shouldUpdateReflowNotice = someReflow
-        let notice = overflows ? ParagraphReflowEngine.overflowNotice : nil
-        let changedPages = Set(inserts.map(\.0) + updates.compactMap { $0.0.page } + removedItems.compactMap(\.page)
+        let cropChanges = remappedCrops
+        let rotationChanges = remappedRotations
+        let orderChange = finalOrderChange
+        let shouldUpdateNotice = someReflow || usedScannedFallback
+        let notice: String? = overflows
+            ? ParagraphReflowEngine.overflowNotice
+            : (usedScannedFallback ? PDFContentRewriter.scannedFallbackNotice : nil)
+        let changedPages = Set(remappedInserts.map(\.0) + updates.compactMap { $0.0.page } + removedItems.compactMap(\.page)
                                + cropChanges.map(\.page) + rotationChanges.map(\.page))
-        if let orderChange {
-            let deletedPages = Set(orderChange.before).subtracting(orderChange.after)
+        if let existingOrder = orders {
+            let deletedPages = Set(existingOrder.before).subtracting(existingOrder.after)
             guard deletedPages.isDisjoint(with: changedPages), deletedPages.isEmpty || outlineAfter == nil else {
                 throw WorkspaceError("删除页面与其他建议冲突，请分开审阅。")
             }
@@ -474,7 +578,7 @@ extension PDFController {
         if let selected, removedIDs.contains(ObjectIdentifier(selected)) { select(nil) }
         edit(hunks.count == 1 ? "采纳 AI 建议" : "采纳全部 AI 建议", delta: delta) { [weak self] in
             for item in annotationChanges { restoreAnnotations(on: item.page, item.after) }
-            if shouldUpdateReflowNotice { self?.paragraphNotice = notice }
+            if shouldUpdateNotice { self?.paragraphNotice = notice }
             for (item, _, after) in updates { item.contents = after }
             for crop in cropChanges { crop.page.setBounds(crop.after, for: .cropBox) }
             for rotation in rotationChanges { rotation.page.rotation = rotation.after }
@@ -489,7 +593,7 @@ extension PDFController {
         } revert: { [weak self] in
             if let orderChange { self?.installOrder(orderChange.before) }
             for item in annotationChanges { restoreAnnotations(on: item.page, item.before) }
-            if shouldUpdateReflowNotice { self?.paragraphNotice = nil }
+            if shouldUpdateNotice { self?.paragraphNotice = nil }
             for (item, before, _) in updates { item.contents = before }
             for crop in cropChanges { crop.page.setBounds(crop.before, for: .cropBox) }
             for rotation in rotationChanges { rotation.page.rotation = rotation.before }

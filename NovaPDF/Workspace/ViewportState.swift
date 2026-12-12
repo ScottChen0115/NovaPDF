@@ -20,6 +20,7 @@ enum SplitAxis: String { case horizontal, vertical }
     var answer: SelectionAnswer?
     var inlineEdit: InlineEditSession?
     var boxedRegion: InlineArea?
+    var cropSession: VisualCropSession?
     let smartTable = SmartTableHover()
 }
 

@@ -37,8 +37,14 @@ enum ImageStamp {
         guard !bounds.isEmpty else { throw WorkspaceError("图片尺寸无效。") }
         return GraphicStamp(pixels: image, bounds: bounds)
     }
+
+    static func makeVector(bounds: CGRect, role: String = "image", payload: VectorStampPayload) throws -> PDFAnnotation {
+        guard !bounds.isEmpty else { throw WorkspaceError("印章尺寸无效。") }
+        return VectorStampAnnotation(bounds: bounds, role: role, payload: payload)
+    }
+
     @MainActor static func artwork(size: CGSize, draw: () -> Void) throws -> CGImage {
-        let scale = min(2, 2400 / max(1, max(size.width, size.height)))
+        let scale = min(3, 3600 / max(1, max(size.width, size.height)))
         let ctx = try PageRendering.context(
             width: max(1, Int(ceil(size.width * scale))), height: max(1, Int(ceil(size.height * scale))))
         ctx.scaleBy(x: scale, y: scale)

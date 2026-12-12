@@ -130,12 +130,17 @@ extension PDFController {
         let fm = FileManager.default
         var written = [URL]()
         let baseName = (name as NSString).deletingPathExtension
+        let sourceOutline = OutlineSnapshot.capture(document.outlineRoot)
         for (index, group) in groups.enumerated() {
             let outputDoc = PDFDocument()
+            var pageMap = [ObjectIdentifier: PDFPage]()
             for n in group.pages {
-                guard let copy = try page(n).copy() as? PDFPage else { throw WorkspaceError("无法复制第 \(n) 页。") }
+                let source = try page(n)
+                guard let copy = source.copy() as? PDFPage else { throw WorkspaceError("无法复制第 \(n) 页。") }
                 outputDoc.insert(copy, at: outputDoc.pageCount)
+                pageMap[ObjectIdentifier(source)] = copy
             }
+            outputDoc.outlineRoot = sourceOutline.filtered(for: pageMap).buildOutline()
             let safeTitle = group.title.replacingOccurrences(of: "/", with: "-")
                 .replacingOccurrences(of: ":", with: "-")
                 .trimmingCharacters(in: .whitespacesAndNewlines)

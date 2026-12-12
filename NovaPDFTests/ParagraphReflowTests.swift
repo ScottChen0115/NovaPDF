@@ -57,48 +57,46 @@ final class ParagraphReflowTests: XCTestCase {
         let replacement = "First revised line of prose.\nSecond revised line."
         let style = testStyle()
         pdf.inline = InlineDraft(page: page, bounds: target.bounds, text: target.text, paper: .white,
-                                 existing: nil, initialFormat: style, paragraph: target)
+                                 existing: nil, initialFormat: style, paragraph: target, isOriginalEdit: true)
         pdf.format = style
         try pdf.commitInline(replacement)
-        let first = try XCTUnwrap(page.annotations.first { $0.type == "FreeText" })
-        let masks = page.annotations.filter { $0.novaRole == "mask" }
-        XCTAssertEqual(masks.count, target.lineRects.count)
-        XCTAssertTrue(target.lineRects.allSatisfy { line in masks.contains { $0.bounds == line } })
-        XCTAssertTrue(masks.allSatisfy { $0.userName == first.userName })
-        XCTAssertEqual(first.bounds.minY, target.bounds.minY, accuracy: 0.0001)
-        XCTAssertEqual(try XCTUnwrap(pdf.reopenParagraph(first)).0.text, replacement)
-        let second = "Second revision now reopens as one paragraph."
-        let (draft, reopenedStyle) = try XCTUnwrap(pdf.reopenParagraph(first))
-        pdf.inline = draft
-        pdf.format = reopenedStyle
+        let rewritten = try pdf.page(1)
+        XCTAssertTrue((rewritten.string ?? "").contains("First revised line of prose."))
+        XCTAssertTrue((rewritten.string ?? "").contains("Second revised line."))
+        XCTAssertTrue(rewritten.annotations.filter { $0.novaRole == "mask" }.isEmpty)
+
+        // Second revision via native paragraph commit + full multi-step undo/redo.
+        let second = "Second revision now rewrites natively as one paragraph."
+        pdf.inline = InlineDraft(page: rewritten, bounds: target.bounds, text: replacement, paper: .white,
+                                 existing: nil, initialFormat: style, paragraph: target, isOriginalEdit: true)
+        pdf.format = style
         try pdf.commitInline(second)
-        let updated = try XCTUnwrap(page.annotations.first { $0.type == "FreeText" })
-        XCTAssertEqual(try XCTUnwrap(pdf.reopenParagraph(updated)).0.text, second)
+        XCTAssertTrue((try pdf.page(1).string ?? "").contains("Second revision"))
+        XCTAssertFalse((try pdf.page(1).string ?? "").contains("First revised line"))
         pdf.undo.undo()
-        XCTAssertEqual(try XCTUnwrap(pdf.reopenParagraph(first)).0.text, replacement)
+        XCTAssertTrue((try pdf.page(1).string ?? "").contains("First revised line of prose."))
         pdf.undo.undo()
-        XCTAssertTrue(page.annotations.isEmpty)
+        XCTAssertFalse((try pdf.page(1).string ?? "").contains("First revised line"))
+        XCTAssertTrue(try pdf.page(1).annotations.isEmpty)
         pdf.undo.redo()
         pdf.undo.redo()
-        XCTAssertEqual(try XCTUnwrap(pdf.reopenParagraph(updated)).0.text, second)
+        XCTAssertTrue((try pdf.page(1).string ?? "").contains("Second revision"))
     }
 
     @MainActor func testAIUsesSameReflowOnlyAfterAcceptance() throws {
         let pdf = try pdfFixture()
-        let page = try pdf.page(1)
         let target = syntheticTarget()
         let text = "Accepted AI rewriting keeps the same paragraph geometry and native text."
         pdf.stagedDiff.stage([.init(pageNumber: 1, anchorRect: target.bounds,
             kind: .replaceText(targetRects: target.lineRects, oldText: target.text, newText: text, paragraphBounds: target.bounds))])
-        XCTAssertTrue(page.annotations.isEmpty)
+        XCTAssertFalse((try pdf.page(1).string ?? "").contains("Accepted AI rewriting"))
         try pdf.stagedDiff.acceptAll(in: pdf)
-        let annotation = try XCTUnwrap(page.annotations.first { $0.type == "FreeText" })
-        XCTAssertEqual(ParagraphReflowMetadata.read(annotation)?.originalReplacementText, text)
-        XCTAssertEqual(page.annotations.filter { $0.novaRole == "mask" }.count, target.lineRects.count)
+        XCTAssertTrue((try pdf.page(1).string ?? "").contains("Accepted AI rewriting"))
+        XCTAssertTrue(try pdf.page(1).annotations.filter { $0.novaRole == "mask" }.isEmpty)
         pdf.undo.undo()
-        XCTAssertTrue(page.annotations.isEmpty)
+        XCTAssertFalse((try pdf.page(1).string ?? "").contains("Accepted AI rewriting"))
         pdf.undo.redo()
-        XCTAssertTrue(page.annotations.contains { ParagraphReflowMetadata.read($0)?.originalReplacementText == text })
+        XCTAssertTrue((try pdf.page(1).string ?? "").contains("Accepted AI rewriting"))
     }
 
     @MainActor func testParagraphGroupAndSourceSurvivePDFRoundTrip() throws {

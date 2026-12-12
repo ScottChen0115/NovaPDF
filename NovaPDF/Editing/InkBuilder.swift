@@ -69,18 +69,25 @@ enum InkBuilder {
                               highlighter: Bool = false) -> PDFAnnotation? {
         guard points.count > 1 else { return nil }
         let path = smoothPath(from: points)
-        let pad = max(2, lineWidth * 0.65)
+        let pad = max(2, lineWidth * 0.75)
         let rect = path.bounds.insetBy(dx: -pad, dy: -pad)
         guard !rect.isEmpty else { return nil }
         path.transform(using: AffineTransform(translationByX: -rect.minX, byY: -rect.minY))
-        let annotation = PDFAnnotation(bounds: rect, forType: .ink, withProperties: nil)
-        annotation.color = highlighter ? color.withAlphaComponent(0.35) : color.withAlphaComponent(1)
-        let border = PDFBorder()
-        border.lineWidth = lineWidth
-        annotation.border = border
-        annotation.add(path)
-        if highlighter { annotation.tag("highlighterPen") }
-        return annotation
+        var normalizedPolygons = [[CGPoint]]()
+        if !highlighter, rect.width > 0.01, rect.height > 0.01,
+           let polygon = VectorInkGeometry.taperedOutlinePolygon(from: points, baseWidth: lineWidth) {
+            normalizedPolygons.append(polygon.map {
+                CGPoint(x: ($0.x - rect.minX) / rect.width, y: ($0.y - rect.minY) / rect.height)
+            })
+        }
+        return VectorInkAnnotation(
+            bounds: rect,
+            color: color,
+            lineWidth: lineWidth,
+            path: path,
+            highlighter: highlighter,
+            normalizedTaperedPolygons: normalizedPolygons
+        )
     }
 
     static func lineAnnotation(from start: CGPoint, to end: CGPoint, color: NSColor,

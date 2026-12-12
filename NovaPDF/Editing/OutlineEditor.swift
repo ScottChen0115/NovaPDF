@@ -38,6 +38,26 @@ import PDFKit
         for (i, node) in roots.enumerated() { root.insertChild(make(node), at: i) }
         return root
     }
+
+    /// Returns a filtered outline tree retaining only bookmarks whose destination pages exist in `pageMap`
+    /// (remapped to the destination document's copied `PDFPage` instances) or that group matching descendants.
+    func filtered(for pageMap: [ObjectIdentifier: PDFPage]) -> OutlineSnapshot {
+        func filterNodes(_ nodes: [Node]) -> [Node] {
+            var kept = [Node]()
+            for node in nodes {
+                let kids = filterNodes(node.children)
+                let mappedPage = node.page.flatMap { pageMap[ObjectIdentifier($0)] }
+                if let mappedPage {
+                    kept.append(Node(title: node.title, page: mappedPage, point: node.point, children: kids))
+                } else if !kids.isEmpty {
+                    let fallbackPage = kids.first?.page
+                    kept.append(Node(title: node.title, page: fallbackPage, point: kids.first?.point ?? .zero, children: kids))
+                }
+            }
+            return kept
+        }
+        return OutlineSnapshot(roots: filterNodes(roots))
+    }
 }
 
 extension PDFController {

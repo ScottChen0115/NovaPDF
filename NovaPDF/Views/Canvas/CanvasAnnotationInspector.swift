@@ -98,9 +98,14 @@ extension ReadingView {
                 let viewPoints = g.points.map { convert($0, from: g.page) }
                 let path = InkBuilder.smoothPath(from: viewPoints, minimumDistance: 0.5)
                 let isHighlighter = g.tool == .highlighterPen
-                owner.ink.color.withAlphaComponent(isHighlighter ? 0.35 : 1).setStroke()
+                NSGraphicsContext.saveGraphicsState()
+                if isHighlighter {
+                    NSGraphicsContext.current?.cgContext.setBlendMode(.multiply)
+                }
+                owner.ink.color.withAlphaComponent(isHighlighter ? 0.42 : 1).setStroke()
                 path.lineWidth = (isHighlighter ? 12 : 2.2) * scaleFactor
                 path.stroke()
+                NSGraphicsContext.restoreGraphicsState()
             }
         }
     }
@@ -119,11 +124,16 @@ extension ReadingView {
             input.autoresizingMask = [.width]
             input.textContainer?.containerSize = CGSize(width: input.frame.width, height: CGFloat.greatestFiniteMagnitude)
             input.textContainer?.widthTracksTextView = true
+            input.textContainerInset = NSSize(width: 2, height: 2)
             input.drawsBackground = true
             input.backgroundColor = draft.paper ?? .textBackgroundColor
             input.setAccessibilityLabel("整段文字，按 Command-Return 确认")
             let scroll = NSScrollView(frame: input.frame)
-            scroll.borderType = .bezelBorder
+            scroll.borderType = .noBorder
+            scroll.wantsLayer = true
+            scroll.layer?.borderWidth = 1
+            scroll.layer?.borderColor = DesignTokens.accentNSColor.withAlphaComponent(0.72).cgColor
+            scroll.layer?.cornerRadius = 3
             scroll.hasVerticalScroller = true
             scroll.autohidesScrollers = true
             scroll.documentView = input
@@ -142,6 +152,10 @@ extension ReadingView {
         input.focusRingType = .none
         input.drawsBackground = true
         input.backgroundColor = draft.paper ?? .textBackgroundColor
+        input.wantsLayer = true
+        input.layer?.borderWidth = 1
+        input.layer?.borderColor = DesignTokens.accentNSColor.withAlphaComponent(0.72).cgColor
+        input.layer?.cornerRadius = 2
         input.target = self
         input.action = #selector(finishInline)
         field = input
@@ -171,14 +185,18 @@ extension ReadingView {
         if let paragraphScroll {
             let visible = paper.intersection(bounds)
             guard !visible.isEmpty else { return }
-            rect.size.width = min(visible.width, max(rect.width, 220))
-            rect.size.height = min(visible.height, max(rect.height, 96))
-            rect.origin.x = min(max(rect.minX, visible.minX), visible.maxX - rect.width)
-            rect.origin.y = min(max(rect.minY, visible.minY), visible.maxY - rect.height)
+            rect.size.width = min(visible.width, max(rect.width + 6, 220))
+            rect.size.height = min(visible.height, max(rect.height + 8, 96))
+            rect.origin.x = min(max(rect.minX - 2, visible.minX), visible.maxX - rect.width)
+            rect.origin.y = min(max(rect.minY - 2, visible.minY), visible.maxY - rect.height)
             paragraphScroll.frame = rect
         } else if let field {
-            rect.size.width = max(rect.width, min(200, bounds.maxX - rect.minX))
-            rect.size.height = max(rect.height, field.fittingSize.height)
+            let fit = field.fittingSize
+            rect.size.width = max(rect.width + 12, min(220, bounds.maxX - rect.minX))
+            let newH = max(rect.height + 2, fit.height)
+            let dy = (newH - rect.height) * 0.5
+            rect.origin.y -= dy
+            rect.size.height = newH
             field.frame = rect.intersection(paper)
         }
     }
@@ -222,7 +240,8 @@ extension ReadingView {
         }
         if let item {
             owner.select(item)
-            if item.isMarkup { colors("更改颜色") { ink in owner.attempt { try owner.recolor(item, ink: ink) } } }
+            let canRecolor = item.isMarkup || ["Text", "Ink", "Square", "Circle", "Line", "FreeText"].contains(item.type ?? "")
+            if canRecolor { colors("更改颜色") { ink in owner.attempt { try owner.recolor(item, ink: ink) } } }
             add("编辑批注", to: menu) { owner.openComment(item) }
             if item.isTransformableObject {
                 menu.addItem(.separator())
@@ -291,9 +310,12 @@ extension PDFController {
 struct AnnotationBar: View {
     let pdf: PDFController
     let item: PDFAnnotation
+    private var canRecolor: Bool {
+        item.isMarkup || ["Text", "Ink", "Square", "Circle", "Line", "FreeText"].contains(item.type ?? "")
+    }
     var body: some View {
         HStack(spacing: 7) {
-            if item.isMarkup {
+            if canRecolor {
                 ForEach(Ink.allCases, id: \.self) { ink in
                     Button {
                         pdf.attempt { try pdf.recolor(item, ink: ink) }

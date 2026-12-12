@@ -187,4 +187,44 @@ final class SignatureVault: Sendable {
             return (image, size)
         }
     }
+
+    static func vectorSignaturePayload(_ strokes: [[CGPoint]], size: CGSize, ink: NSColor = .black) -> VectorStampPayload {
+        let srgb = ink.usingColorSpace(.sRGB) ?? ink
+        let pts = strokes.map { stroke in stroke.map { VectorStampPayload.Point(x: $0.x, y: $0.y) } }
+        return .signature(
+            strokes: pts,
+            red: srgb.redComponent,
+            green: srgb.greenComponent,
+            blue: srgb.blueComponent,
+            designWidth: max(1, size.width),
+            designHeight: max(1, size.height)
+        )
+    }
+
+    @MainActor static func vectorSealPayload(title: String, subtitle: String, color: NSColor, circular: Bool) -> (VectorStampPayload, CGSize) {
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        let size: CGSize
+        if circular {
+            size = CGSize(width: 148, height: 148)
+        } else {
+            let titleFont = NSFont.systemFont(ofSize: 26, weight: .bold)
+            let subFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
+            let tSize = (title as NSString).size(withAttributes: [.font: titleFont])
+            let sSize = subtitle.isEmpty ? .zero : (subtitle as NSString).size(withAttributes: [.font: subFont])
+            let width = min(640, max(tSize.width, sSize.width) + 32)
+            let height: CGFloat = subtitle.isEmpty ? 54 : 70
+            size = CGSize(width: width, height: height)
+        }
+        let payload = VectorStampPayload.seal(
+            title: title,
+            subtitle: subtitle,
+            red: srgb.redComponent,
+            green: srgb.greenComponent,
+            blue: srgb.blueComponent,
+            circular: circular,
+            designWidth: size.width,
+            designHeight: size.height
+        )
+        return (payload, size)
+    }
 }

@@ -23,9 +23,12 @@ actor PageWorker {
         }
     }
 
-    func themed(_ source: PageSource, theme: PaperTheme, scale: CGFloat, force: Bool) -> ThemeFrame? {
+    func themed(_ source: PageSource, theme: PaperTheme, scale: CGFloat, force: Bool,
+                clipDisplayRect: CGRect? = nil) -> ThemeFrame? {
         guard !Task.isCancelled, let (doc, index) = page(source), let page = doc.page(at: index) else { return nil }
-        return autoreleasepool { try? PaperThemeRenderer.render(page, theme: theme, scale: scale, force: force) }
+        return autoreleasepool {
+            try? PaperThemeRenderer.render(page, theme: theme, scale: scale, force: force, clipDisplayRect: clipDisplayRect)
+        }
     }
 
     func thumbnail(_ source: PageSource) -> CGImage? {

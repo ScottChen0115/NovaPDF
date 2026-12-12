@@ -19,39 +19,49 @@ struct Decoration: Codable, Equatable, Sendable {
 }
 extension PDFController {
     func rectangle(_ rect: CGRect, fill: NSColor?, stroke: NSColor) -> PDFAnnotation {
-        let a = PDFAnnotation(bounds: rect, forType: .square, withProperties: nil)
-        a.color = stroke
-        a.interiorColor = fill
-        let border = PDFBorder()
-        border.lineWidth = fill == nil ? 1.5 : 0
-        a.border = border
-        return a
+        let strokeVisible = (stroke.usingColorSpace(.sRGB)?.alphaComponent ?? stroke.alphaComponent) > 0.01
+        return VectorShapeHelper.makeRectangle(
+            bounds: rect,
+            fill: fill,
+            stroke: strokeVisible ? stroke : nil,
+            lineWidth: fill == nil ? 1.5 : 0
+        )
     }
+
     func textObject(_ text: String, bounds: CGRect, format: TextFormat) -> PDFAnnotation {
-        let a = PDFAnnotation(bounds: bounds, forType: .freeText, withProperties: nil)
-        a.contents = text
-        a.font = format.font
-        a.fontColor = format.color
-        a.color = .clear
-        let border = PDFBorder()
-        border.lineWidth = 0
-        a.border = border
+        let a = VectorFreeTextAnnotation(
+            bounds: bounds,
+            text: text,
+            font: format.font,
+            fontColor: format.color
+        )
         a.tag("text")
         return a
     }
+
     func lineDraft(page: PDFPage, selection: PDFSelection) -> (InlineDraft, TextFormat) {
         let box = selection.bounds(for: page)
-        let attributed = selection.attributedString
-        let attributes = (attributed?.length ?? 0) > 0 ? attributed?.attributes(at: 0, effectiveRange: nil) : nil
         let paper = PageRendering.paper(on: page, near: box)
-        let color =
-            attributes?[.foregroundColor] as? NSColor ?? PageRendering.lettering(on: page, in: box, paper: paper)
-        let style = TextFormat(font: attributes?[.font] as? NSFont, color: color, height: box.height)
+        let resolved = PDFFontMatcher.resolveFormat(
+            page: page,
+            selection: selection,
+            rect: box,
+            textHint: selection.string ?? ""
+        )
         return (
-            InlineDraft(page: page, bounds: box, text: selection.string ?? "", paper: paper, initialFormat: style),
-            style
+            InlineDraft(
+                page: page,
+                bounds: box,
+                text: selection.string ?? "",
+                paper: paper,
+                initialFormat: resolved.format,
+                baselineOrigin: resolved.baselineOrigin,
+                isOriginalEdit: true
+            ),
+            resolved.format
         )
     }
+
     func replacementObjects(_ draft: InlineDraft, format: TextFormat) -> [(PDFPage, PDFAnnotation)] {
         guard let geometry = try? PageGeometryEngine(draft.page) else { return [] }
         let start = draft.bounds.applying(geometry.toDisplay).standardized
@@ -74,19 +84,88 @@ extension PDFController {
         text.userName = id
         return [(draft.page, mask), (draft.page, text)]
     }
+
+    func applyNativePageReplacements(
+        _ replacements: [ObjectIdentifier: PDFPage],
+        title: String,
+        notice: String? = nil,
+        extraApply: (@MainActor () -> Void)? = nil,
+        extraRevert: (@MainActor () -> Void)? = nil
+    ) {
+        guard !replacements.isEmpty else { return }
+        let original = (0..<count).compactMap(document.page(at:))
+        let updated = original.map { replacements[ObjectIdentifier($0)] ?? $0 }
+        let beforeOutline = OutlineSnapshot.capture(document.outlineRoot)
+        func remap(_ node: OutlineSnapshot.Node) -> OutlineSnapshot.Node {
+            let next = node.page.flatMap { replacements[ObjectIdentifier($0)] }
+            return .init(title: node.title, page: next ?? node.page, point: node.point, children: node.children.map(remap))
+        }
+        let afterOutline = OutlineSnapshot(roots: beforeOutline.roots.map(remap))
+        let hasOutline = !beforeOutline.roots.isEmpty
+        let previousNotice = paragraphNotice
+
+        edit(title, delta: .order(before: original, after: updated)) { [weak self] in
+            self?.installOrder(updated)
+            extraApply?()
+            if hasOutline { self?.document.outlineRoot = afterOutline.buildOutline() }
+            if let notice { self?.paragraphNotice = notice }
+        } revert: { [weak self] in
+            self?.installOrder(original)
+            extraRevert?()
+            if hasOutline { self?.document.outlineRoot = beforeOutline.buildOutline() }
+            if notice != nil { self?.paragraphNotice = previousNotice }
+        }
+    }
+
     func commitInline(_ text: String) throws {
         guard var draft = inline else { return }
         try checkEditing()
         if let target = draft.paragraph {
             guard text != target.text || format != draft.initialFormat else { return }
-            let old = draft.existing.map(group) ?? []
-            let existing = draft.existing.flatMap(ParagraphReflowMetadata.read)
-            let (objects, overflow) = try prepareParagraphReflow(page: draft.page, target: target,
-                newText: text, format: format, preserveGroup: draft.existing?.userName,
-                preferredLineHeight: existing?.preferredLineHeight)
-            try exchange(removing: old, adding: objects, title: "重排整段文字")
-            select(objects.last?.1)
-            paragraphNotice = overflow ? ParagraphReflowEngine.overflowNotice : nil
+            if let existingAnnotation = draft.existing {
+                let old = group(existingAnnotation)
+                let existing = ParagraphReflowMetadata.read(existingAnnotation)
+                let (objects, overflow) = try prepareParagraphReflow(
+                    page: draft.page, target: target,
+                    newText: text, format: format, preserveGroup: existingAnnotation.userName,
+                    preferredLineHeight: existing?.preferredLineHeight)
+                try exchange(removing: old, adding: objects, title: "重排整段文字")
+                select(objects.last?.1)
+                paragraphNotice = overflow ? ParagraphReflowEngine.overflowNotice : nil
+                return
+            }
+            // Native vector content-stream paragraph rewrite (zero mask/FreeText stickers).
+            guard document.allowsDocumentAssembly else {
+                let (objects, overflow) = try prepareParagraphReflow(
+                    page: draft.page, target: target, newText: text, format: format)
+                try exchange(removing: [], adding: objects, title: "重排整段文字")
+                select(objects.last?.1)
+                paragraphNotice = overflow ? ParagraphReflowEngine.overflowNotice : nil
+                return
+            }
+            let geometry = try PageGeometryEngine(draft.page)
+            let boxes = target.lineRects.map { $0.intersection(geometry.crop) }
+            guard !target.lineRects.isEmpty, boxes.allSatisfy({ !$0.isEmpty }),
+                  !boxes.contains(where: { hasProtectedArea($0, on: draft.page) }),
+                  !hasProtectedArea(target.bounds, on: draft.page) else {
+                throw WorkspaceError("段落与脱敏区域重叠或边界无效。")
+            }
+            let rewriteEdit = NativeTextEdit(
+                targetRects: boxes,
+                newText: text,
+                format: format,
+                paragraphBounds: target.bounds
+            )
+            let result = try PDFContentRewriter.replaceText(on: draft.page, edits: [rewriteEdit])
+            let notice: String? = result.overflow
+                ? ParagraphReflowEngine.overflowNotice
+                : (result.usedScannedFallback ? PDFContentRewriter.scannedFallbackNotice : nil)
+            applyNativePageReplacements(
+                [ObjectIdentifier(draft.page): result.page],
+                title: "重排整段文字",
+                notice: notice
+            )
+            select(nil)
             return
         }
         if let item = draft.existing {
@@ -108,69 +187,155 @@ extension PDFController {
                 item.fontColor = before.2
                 item.bounds = before.3
             }
+        } else if draft.isOriginalEdit || draft.paper != nil {
+            if text == draft.text && (draft.initialFormat == nil || draft.initialFormat == format) { return }
+            guard !hasProtectedArea(draft.bounds, on: draft.page) else {
+                throw WorkspaceError("此区域已标记脱敏，不能编辑原文。")
+            }
+            if document.allowsDocumentAssembly {
+                let rewriteEdit = NativeTextEdit(
+                    targetRects: [draft.bounds],
+                    newText: text,
+                    format: format,
+                    baselineOrigin: draft.baselineOrigin,
+                    originalTargetText: draft.text
+                )
+                let result = try PDFContentRewriter.replaceText(on: draft.page, edits: [rewriteEdit])
+                applyNativePageReplacements(
+                    [ObjectIdentifier(draft.page): result.page],
+                    title: "编辑原文",
+                    notice: result.usedScannedFallback ? PDFContentRewriter.scannedFallbackNotice : nil
+                )
+                select(nil)
+            } else {
+                draft.text = text
+                let objects = replacementObjects(draft, format: format)
+                add(objects, title: "编辑原文")
+                select(objects.last?.1)
+            }
         } else {
-            if draft.paper == nil && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
-            if draft.paper != nil && text == draft.text
-                && (draft.initialFormat == nil || draft.initialFormat == format) { return }
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
             draft.text = text
             let objects = replacementObjects(draft, format: format)
-            add(objects, title: draft.paper == nil ? "添加文字" : "编辑原文")
+            add(objects, title: "添加文字")
             select(objects.last?.1)
         }
     }
+
     func replacePDFText(pageNumber: Int, target: String, replacement: String, all: Bool) throws -> Int {
         try checkEditing()
         guard !target.isEmpty else { throw WorkspaceError("请输入要替换的文字。") }
         let pages = all ? (0..<count).compactMap(document.page(at:)) : [try page(pageNumber)]
-        var inserts: [(PDFPage, PDFAnnotation)] = []
-        var updates: [(PDFAnnotation, String, String)] = []
+        var pageEdits = [(page: PDFPage, edits: [NativeTextEdit])]()
+        var annotationUpdates = [(annotation: PDFAnnotation, before: String, after: String)]()
         var matches = 0
+
         for page in pages {
+            let analysis = PDFStreamParser.analyze(page)
             let masks = page.annotations.filter { $0.novaRole == "mask" }
+            var editsForPage = [NativeTextEdit]()
             for range in Self.ranges(of: target, in: page.string ?? "") {
                 guard let selection = page.selection(for: range) else { continue }
                 let lines = selection.selectionsByLine()
                 guard let first = lines.first else { continue }
-                let firstRect = first.bounds(for: page)
+                let lineRects = lines.map { $0.bounds(for: page) }.filter { !$0.isEmpty }
+                guard let firstRect = lineRects.first else { continue }
                 if masks.contains(where: { $0.bounds.contains(CGPoint(x: firstRect.midX, y: firstRect.midY)) }) {
                     continue
                 }
-                var (draft, style) = lineDraft(page: page, selection: first)
-                draft.text = replacement
-                let objects = replacementObjects(draft, format: style)
-                inserts += objects
-                for line in lines.dropFirst() {
-                    let rect = line.bounds(for: page)
-                    let mask = rectangle(rect, fill: PageRendering.paper(on: page, near: rect), stroke: .clear)
-                    mask.tag("mask")
-                    mask.userName = objects.last?.1.userName
-                    inserts.append((page, mask))
-                }
+                if lineRects.contains(where: { hasProtectedArea($0, on: page) }) { continue }
+                let resolved = PDFFontMatcher.resolveFormat(
+                    page: page, selection: first, rect: firstRect, analysis: analysis, textHint: first.string ?? target)
+                editsForPage.append(NativeTextEdit(
+                    targetRects: lineRects,
+                    newText: replacement,
+                    format: resolved.format,
+                    baselineOrigin: resolved.baselineOrigin,
+                    originalTargetText: selection.string ?? target
+                ))
                 matches += 1
+            }
+            if !editsForPage.isEmpty {
+                pageEdits.append((page, editsForPage))
             }
             for item in page.annotations where item.type == "FreeText" && !item.isPageDecoration {
                 let before = item.contents ?? ""
                 let hits = Self.ranges(of: target, in: before)
                 if !hits.isEmpty {
                     matches += hits.count
-                    updates.append(
-                        (
-                            item, before,
-                            before.replacingOccurrences(of: target, with: replacement, options: .caseInsensitive)
-                        ))
+                    annotationUpdates.append((
+                        item, before,
+                        before.replacingOccurrences(of: target, with: replacement, options: .caseInsensitive)
+                    ))
                 }
             }
         }
+
         guard matches > 0 else { throw WorkspaceError("没有找到可见的匹配文字。") }
-        edit("替换文字", pages: inserts.map(\.0) + updates.compactMap { $0.0.page }) {
+
+        if !pageEdits.isEmpty && document.allowsDocumentAssembly {
+            var replacements = [ObjectIdentifier: PDFPage]()
+            var usedScannedFallback = false
+            for entry in pageEdits {
+                let result = try PDFContentRewriter.replaceText(on: entry.page, edits: entry.edits)
+                // Also apply FreeText annotation replacements on the copied annotations of this rewritten page.
+                for item in result.page.annotations where item.type == "FreeText" && !item.isPageDecoration {
+                    let before = item.contents ?? ""
+                    if !Self.ranges(of: target, in: before).isEmpty {
+                        item.contents = before.replacingOccurrences(of: target, with: replacement, options: .caseInsensitive)
+                    }
+                }
+                replacements[ObjectIdentifier(entry.page)] = result.page
+                usedScannedFallback = usedScannedFallback || result.usedScannedFallback
+            }
+            let untouchedAnnotationUpdates = annotationUpdates.filter { update in
+                guard let page = update.annotation.page else { return false }
+                return replacements[ObjectIdentifier(page)] == nil
+            }
+            applyNativePageReplacements(
+                replacements,
+                title: "替换文字",
+                notice: usedScannedFallback ? PDFContentRewriter.scannedFallbackNotice : nil,
+                extraApply: {
+                    for u in untouchedAnnotationUpdates { u.annotation.contents = u.after }
+                },
+                extraRevert: {
+                    for u in untouchedAnnotationUpdates { u.annotation.contents = u.before }
+                }
+            )
+            return matches
+        }
+
+        // Annotation-only replacement (or assembly-restricted document fallback).
+        var inserts = [(PDFPage, PDFAnnotation)]()
+        for entry in pageEdits {
+            for edit in entry.edits {
+                guard let firstRect = edit.targetRects.first else { continue }
+                let draft = InlineDraft(
+                    page: entry.page, bounds: firstRect, text: edit.newText,
+                    paper: PageRendering.paper(on: entry.page, near: firstRect),
+                    initialFormat: edit.format
+                )
+                let objects = replacementObjects(draft, format: edit.format)
+                inserts += objects
+                for rect in edit.targetRects.dropFirst() {
+                    let mask = rectangle(rect, fill: PageRendering.paper(on: entry.page, near: rect), stroke: .clear)
+                    mask.tag("mask")
+                    mask.userName = objects.last?.1.userName
+                    inserts.append((entry.page, mask))
+                }
+            }
+        }
+        edit("替换文字", pages: inserts.map(\.0) + annotationUpdates.compactMap { $0.annotation.page }) {
             for (page, item) in inserts { page.addAnnotation(item) }
-            for (item, _, after) in updates { item.contents = after }
+            for u in annotationUpdates { u.annotation.contents = u.after }
         } revert: {
             for (page, item) in inserts.reversed() { page.removeAnnotation(item) }
-            for (item, before, _) in updates { item.contents = before }
+            for u in annotationUpdates { u.annotation.contents = u.before }
         }
         return matches
     }
+
     @discardableResult func placeImage(_ image: CGImage, size: CGSize? = nil) throws -> PDFAnnotation {
         try checkEditing()
         let page = try page(pageNumber)
@@ -186,6 +351,22 @@ extension PDFController {
         select(a)
         return a
     }
+
+    @discardableResult func placeVectorStamp(payload: VectorStampPayload, size: CGSize, title: String = "插入签章") throws -> PDFAnnotation {
+        try checkEditing()
+        let page = try page(pageNumber)
+        let box = page.bounds(for: .cropBox)
+        let factor = min(1, box.width * 0.8 / max(1, size.width), box.height * 0.8 / max(1, size.height))
+        let width = size.width * factor
+        let height = size.height * factor
+        let bounds = CGRect(x: box.midX - width / 2, y: box.midY - height / 2, width: width, height: height)
+        let a = try ImageStamp.makeVector(bounds: bounds, role: "image", payload: payload)
+        add([(page, a)], title: title)
+        tool = .pointer
+        select(a)
+        return a
+    }
+
     func importImage() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg]
@@ -198,12 +379,13 @@ extension PDFController {
                     [
                         kCGImageSourceCreateThumbnailFromImageAlways: true,
                         kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 2400,
+                        kCGImageSourceThumbnailMaxPixelSize: 4096,
                     ] as CFDictionary)
             else { throw WorkspaceError("无法读取图片。") }
             _ = try placeImage(image)
         }
     }
+
     func applyDecoration(_ style: Decoration, role: String, range: ClosedRange<Int>, remove: Bool) throws {
         try checkEditing()
         guard range.lowerBound > 0, range.upperBound <= count, (0...1).contains(style.opacity), style.rotation.isFinite
@@ -227,34 +409,19 @@ extension PDFController {
         var items: [PDFAnnotation] = []
         if role == "watermark" {
             guard !style.text.isEmpty else { throw WorkspaceError("请输入水印文字。") }
-            let image = try ImageStamp.artwork(size: geometry.crop.size) {
-                let pageToBitmap = CGAffineTransform(translationX: -geometry.crop.minX, y: -geometry.crop.minY)
-                NSGraphicsContext.current?.cgContext.concatenate(geometry.toDisplay.inverted().concatenating(pageToBitmap))
-                let font = NSFont.systemFont(ofSize: min(48, box.width / 8), weight: .semibold)
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: font, .foregroundColor: style.color.withAlphaComponent(style.opacity),
-                ]
-                let text = style.text as NSString
-                let size = text.size(withAttributes: attrs)
-                let columns = style.tiled ? 3 : 1
-                let rows = style.tiled ? 4 : 1
-                for row in 0..<rows {
-                    for col in 0..<columns {
-                        NSGraphicsContext.saveGraphicsState()
-                        let transform = NSAffineTransform()
-                        transform.translateX(
-                            by: (CGFloat(col) + 0.5) * box.width / CGFloat(columns),
-                            yBy: (CGFloat(row) + 0.5) * box.height / CGFloat(rows))
-                        transform.rotate(byDegrees: style.rotation)
-                        let factor = min(1, box.width / (CGFloat(columns) * max(1, size.width) * 1.12))
-                        transform.scale(by: factor)
-                        transform.concat()
-                        text.draw(at: CGPoint(x: -size.width / 2, y: -size.height / 2), withAttributes: attrs)
-                        NSGraphicsContext.restoreGraphicsState()
-                    }
-                }
-            }
-            items = [try ImageStamp.make(image, bounds: geometry.crop)]
+            let payload = VectorStampPayload.watermark(
+                text: style.text,
+                red: CGFloat(style.red),
+                green: CGFloat(style.green),
+                blue: CGFloat(style.blue),
+                opacity: CGFloat(style.opacity),
+                rotation: style.rotation,
+                tiled: style.tiled,
+                pageRotation: geometry.rotation,
+                designWidth: geometry.crop.width,
+                designHeight: geometry.crop.height
+            )
+            items = [try ImageStamp.makeVector(bounds: geometry.crop, role: role, payload: payload)]
         } else {
             for (key, template) in [("header", style.header), ("footer", style.footer)] where !template.isEmpty {
                 var format = TextFormat()

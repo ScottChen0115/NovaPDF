@@ -79,9 +79,13 @@ private struct SignatureSheet: View {
                                 HStack(spacing: 6) {
                                     Button {
                                         pdf.attempt {
-                                            let img = try SignatureVault.renderSignature(item.cgStrokes, size: item.canvasSize)
-                                            _ = try pdf.placeImage(img, size: CGSize(width: item.canvasSize.width * 0.55,
-                                                                                     height: item.canvasSize.height * 0.55))
+                                            let payload = SignatureVault.vectorSignaturePayload(item.cgStrokes, size: item.canvasSize)
+                                            _ = try pdf.placeVectorStamp(
+                                                payload: payload,
+                                                size: CGSize(width: item.canvasSize.width * 0.55,
+                                                             height: item.canvasSize.height * 0.55),
+                                                title: "插入签名"
+                                            )
                                         }
                                         dismiss()
                                     } label: {
@@ -160,12 +164,21 @@ private struct SignatureSheet: View {
                     let item = SavedSignature(label: "签名 \(f.string(from: Date()))", canvasSize: pad, strokes: strokes)
                     try? SignatureVault.shared.save(item)
                 }
-                let image = try SignatureVault.renderSignature(strokes, size: pad)
-                _ = try pdf.placeImage(image, size: CGSize(width: pad.width * 0.55, height: pad.height * 0.55))
+                let payload = SignatureVault.vectorSignaturePayload(strokes, size: pad)
+                _ = try pdf.placeVectorStamp(
+                    payload: payload,
+                    size: CGSize(width: pad.width * 0.55, height: pad.height * 0.55),
+                    title: "插入签名"
+                )
             } else {
-                let (image, size) = try SignatureVault.renderSeal(title: seal, subtitle: subtitleText,
-                                                                  color: preset.color, circular: circular)
-                _ = try pdf.placeImage(image, size: CGSize(width: size.width * 0.72, height: size.height * 0.72))
+                let (payload, size) = SignatureVault.vectorSealPayload(
+                    title: seal, subtitle: subtitleText, color: preset.color, circular: circular
+                )
+                _ = try pdf.placeVectorStamp(
+                    payload: payload,
+                    size: CGSize(width: size.width * 0.72, height: size.height * 0.72),
+                    title: "插入印章"
+                )
             }
         }
         dismiss()
@@ -202,8 +215,8 @@ private struct OCRSheet: View {
                 }.disabled(result.isEmpty)
                 Spacer()
                 Button("关闭") { dismiss() }
-                Button("生成覆盖文字") { overlays() }.disabled(batches.isEmpty || working)
                 Button("嵌入可搜索文字层") { embedLayer() }
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction).disabled(batches.isEmpty || working)
             }
         }.padding(24).frame(width: 500).onAppear {
@@ -236,25 +249,6 @@ private struct OCRSheet: View {
                 status = "已识别 \(batches.flatMap(\.1).count) 行文字"
             } catch { status = error.localizedDescription }
         }
-    }
-    private func overlays() {
-        pdf.attempt {
-            try pdf.checkEditing()
-            guard pdf.revision == revision else { throw WorkspaceError("页面已修改，请重新识别。") }
-            var added: [(PDFPage, PDFAnnotation)] = []
-            for (page, lines) in batches {
-                for line in lines {
-                    var format = TextFormat()
-                    format.size = max(5, line.bounds.height * 0.8)
-                    let draft = InlineDraft(
-                        page: page, bounds: line.bounds, text: line.text,
-                        paper: PageRendering.paper(on: page, near: line.bounds))
-                    added += pdf.replacementObjects(draft, format: format)
-                }
-            }
-            if !added.isEmpty { pdf.add(added, title: "添加识别文字") }
-        }
-        dismiss()
     }
     private func embedLayer() {
         pdf.attempt {

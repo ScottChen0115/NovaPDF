@@ -94,21 +94,50 @@ extension PDFController {
             changeOrder(from: pages, to: result, title: append ? "合并文档" : "插入页面")
         }
     }
+    func extractPages(_ numbers: [Int], to url: URL) throws {
+        guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制页面提取。") }
+        guard !numbers.isEmpty else { throw WorkspaceError("请选择要提取的页面。") }
+        let result = PDFDocument()
+        var pageMap = [ObjectIdentifier: PDFPage]()
+        for number in numbers {
+            let source = try page(number)
+            guard let copy = source.copy() as? PDFPage else { throw WorkspaceError("无法提取第 \(number) 页。") }
+            result.insert(copy, at: result.pageCount)
+            pageMap[ObjectIdentifier(source)] = copy
+        }
+        let filteredOutline = OutlineSnapshot.capture(document.outlineRoot).filtered(for: pageMap)
+        result.outlineRoot = filteredOutline.buildOutline()
+
+        let fm = FileManager.default
+        let tempDir = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                 appropriateFor: url, create: true)
+        let tempFile = tempDir.appendingPathComponent("extracted.pdf")
+        defer {
+            try? fm.removeItem(at: tempFile)
+            try? fm.removeItem(at: tempDir)
+        }
+        guard result.write(to: tempFile),
+              let verified = PDFDocument(url: tempFile),
+              verified.pageCount == numbers.count else {
+            throw WorkspaceError("无法完整写出提取的 PDF。")
+        }
+        if fm.fileExists(atPath: url.path) {
+            _ = try fm.replaceItemAt(url, withItemAt: tempFile)
+        } else {
+            try fm.moveItem(at: tempFile, to: url)
+        }
+    }
+
     func extract() {
         guard isPrimaryDocumentActive else { return }
         attempt {
             guard document.allowsDocumentAssembly else { throw WorkspaceError("此文档限制页面提取。") }
-            let result = PDFDocument()
-            for number in selectedNumbers {
-                guard let copy = try page(number).copy() as? PDFPage else { throw WorkspaceError("无法提取页面。") }
-                result.insert(copy, at: result.pageCount)
-            }
+            let numbers = selectedNumbers
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.nameFieldStringValue = "提取的页面.pdf"
             if panel.runModal() == .OK, let url = panel.url {
-                guard let data = result.dataRepresentation() else { throw WorkspaceError("无法生成 PDF。") }
-                try data.write(to: url, options: .atomic)
+                try extractPages(numbers, to: url)
             }
         }
     }

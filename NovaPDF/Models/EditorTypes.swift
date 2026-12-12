@@ -68,6 +68,8 @@ struct InlineDraft {
     var existing: PDFAnnotation?
     var initialFormat: TextFormat?
     var paragraph: ParagraphEditTarget? = nil
+    var baselineOrigin: CGPoint? = nil
+    var isOriginalEdit: Bool = false
 }
 extension PDFAnnotation {
     var novaRole: String? { value(forAnnotationKey: .init(rawValue: "/NovaRole")) as? String }
