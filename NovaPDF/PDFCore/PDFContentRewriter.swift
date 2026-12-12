@@ -119,12 +119,56 @@ struct SelectiveRedactionPageResult {
                       let lastLine = displayLines.last,
                       let firstLine = displayLines.first,
                       displayLines.count > 1 || edit.paragraphBounds != nil {
-                // If a multi-line selection ends mid-line before an untouched suffix on the same visual line
-                // (e.g. "按 ⌘/ [selected end] 查看分类快捷键。"), absorb that suffix into the reflowed paragraph
-                // so the wrapped replacement never collides with it!
+                // 1. If a stripped operator run on firstLine extended to the left of firstLine.minX
+                //    (mid-run partial-line start inside a single font run), preserve that untouched left prefix.
+                let firstLinePageTarget = firstLine.applying(geometry.toDisplay.inverted()).standardized
+                let firstLineMatchedRuns = matchedForEdit.filter { run in
+                    let rd = run.bounds.applying(geometry.toDisplay).standardized
+                    let vOverlap = min(rd.maxY, firstLine.maxY) - max(rd.minY, firstLine.minY)
+                    return vOverlap >= max(1.0, min(rd.height, firstLine.height) * 0.45)
+                }
+                if !firstLineMatchedRuns.isEmpty {
+                    let combinedFirst = firstLineMatchedRuns.reduce(CGRect.null) { $0.union($1.bounds) }
+                    if combinedFirst.minX < firstLinePageTarget.minX - 4.0 {
+                        let leftOnly = extractPreservedLineFragments(
+                            on: page,
+                            runBounds: CGRect(
+                                x: combinedFirst.minX,
+                                y: combinedFirst.minY,
+                                width: max(0, firstLinePageTarget.maxX - combinedFirst.minX),
+                                height: combinedFirst.height
+                            ),
+                            excluding: firstLinePageTarget,
+                            analysis: analysis
+                        )
+                        preservedSnippets.append(contentsOf: leftOnly)
+                    }
+                }
+
+                // 2. If a multi-line selection ends mid-line before an untouched suffix on the same visual line
+                //    (e.g. "按 ⌘/ [selected end] 查看分类快捷键。"), absorb that suffix into the reflowed paragraph
+                //    so the wrapped replacement never collides with it!
                 let paragraphDisplay = (edit.paragraphBounds?.applying(geometry.toDisplay).standardized)
                     ?? displayLines.reduce(CGRect.null) { $0.union($1) }
                 let columnMaxX = max(paragraphDisplay.maxX, firstLine.maxX)
+                let lastLinePageTarget = lastLine.applying(geometry.toDisplay.inverted()).standardized
+                let lastLineMatchedRuns = matchedForEdit.filter { run in
+                    let rd = run.bounds.applying(geometry.toDisplay).standardized
+                    let vOverlap = min(rd.maxY, lastLine.maxY) - max(rd.minY, lastLine.minY)
+                    return vOverlap >= max(1.0, min(rd.height, lastLine.height) * 0.45)
+                }
+                var suffixRect = CGRect.null
+                if !lastLineMatchedRuns.isEmpty {
+                    let combinedLast = lastLineMatchedRuns.reduce(CGRect.null) { $0.union($1.bounds) }
+                    if combinedLast.maxX > lastLinePageTarget.maxX + 4.0 {
+                        suffixRect = CGRect(
+                            x: lastLinePageTarget.maxX + 1.0,
+                            y: combinedLast.minY,
+                            width: max(0, combinedLast.maxX - lastLinePageTarget.maxX - 1.0),
+                            height: combinedLast.height
+                        )
+                    }
+                }
                 if lastLine.maxX < columnMaxX - 10 {
                     let trailingRuns = analysis.textRuns.filter { run in
                         let key = "\(run.streamIndex):\(run.byteRange.lowerBound)-\(run.byteRange.upperBound)"
@@ -133,25 +177,27 @@ struct SelectiveRedactionPageResult {
                         let verticalOverlap = rd.intersection(CGRect(x: rd.minX, y: lastLine.minY - 2,
                                                                      width: rd.width, height: lastLine.height + 4)).height
                         let sameVisualLine = verticalOverlap >= min(rd.height, lastLine.height) * 0.45
-                        return sameVisualLine && rd.minX >= lastLine.maxX - 2 && rd.maxX <= columnMaxX + 24
+                        return sameVisualLine && rd.midX > lastLine.maxX - 2 && rd.minX >= lastLine.minX && rd.maxX <= columnMaxX + 24
                     }
                     if !trailingRuns.isEmpty {
-                        let suffixPageRect = trailingRuns.reduce(CGRect.null) { $0.union($1.bounds) }
-                        if let sel = page.selection(for: suffixPageRect),
-                           let rawSuffix = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !rawSuffix.isEmpty {
-                            let resolved = PDFFontMatcher.resolveFormat(
-                                page: page, selection: sel, rect: suffixPageRect, analysis: analysis, textHint: rawSuffix
-                            )
-                            for run in trailingRuns {
-                                let key = "\(run.streamIndex):\(run.byteRange.lowerBound)-\(run.byteRange.upperBound)"
-                                if strippedRunKeys.insert(key).inserted {
-                                    strippedRuns.append(run)
-                                }
+                        let runsUnion = trailingRuns.reduce(CGRect.null) { $0.union($1.bounds) }
+                        suffixRect = suffixRect.isNull ? runsUnion : suffixRect.union(runsUnion)
+                        for run in trailingRuns {
+                            let key = "\(run.streamIndex):\(run.byteRange.lowerBound)-\(run.byteRange.upperBound)"
+                            if strippedRunKeys.insert(key).inserted {
+                                strippedRuns.append(run)
                             }
-                            prepared.trailingSuffix = (rawSuffix, resolved.format)
                         }
                     }
+                }
+                if !suffixRect.isNull, !suffixRect.isEmpty,
+                   let sel = page.selection(for: suffixRect),
+                   let rawSuffix = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !rawSuffix.isEmpty {
+                    let resolved = PDFFontMatcher.resolveFormat(
+                        page: page, selection: sel, rect: suffixRect, analysis: analysis, textHint: rawSuffix
+                    )
+                    prepared.trailingSuffix = (rawSuffix, resolved.format)
                 }
             }
             preparedEdits.append(prepared)
@@ -774,7 +820,7 @@ struct SelectiveRedactionPageResult {
             return (attributed, ctFont, naturalLineH)
         }
 
-        func measure(scale: CGFloat) -> (attributed: NSAttributedString, topY: CGFloat, neededHeight: CGFloat, maxHeight: CGFloat, overflow: Bool) {
+        func measure(scale: CGFloat) -> (attributed: NSAttributedString, drawRect: CGRect, overflow: Bool) {
             let (attributed, ctFont, _) = buildAttributed(scale: scale)
             let ascent = CTFontGetAscent(ctFont)
             let topY: CGFloat
@@ -783,16 +829,17 @@ struct SelectiveRedactionPageResult {
             } else {
                 topY = min(displayBounds.maxY - 2, firstLine.maxY + 1.0)
             }
-            let maxHeight = max(baseDisplay.height, topY - safeFloorY)
+            let maxHeight = max(baseDisplay.height + 6, topY - safeFloorY)
+            // CTFramesetter lays lines top-down from topY; giving it the full safe vertical height down to safeFloorY
+            // keeps every line at identical coordinates while eliminating tight-box clipping on mixed CJK/symbol fonts.
+            let drawY = max(displayBounds.minY + 2, topY - maxHeight)
+            let drawRect = CGRect(x: columnMinX, y: drawY, width: columnWidth, height: max(8, topY - drawY))
             let setter = CTFramesetterCreateWithAttributedString(attributed as CFAttributedString)
-            var fitted = CFRange()
-            let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
-                setter, CFRange(location: 0, length: 0), nil,
-                CGSize(width: columnWidth, height: .greatestFiniteMagnitude), &fitted
-            )
-            let needed = ceil(suggested.height) + 2
-            let overflow = fitted.length < attributed.length || needed > maxHeight + 0.5
-            return (attributed, topY, needed, maxHeight, overflow)
+            let trialFrame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0),
+                                                      CGPath(rect: drawRect, transform: nil), nil)
+            let visible = CTFrameGetVisibleStringRange(trialFrame)
+            let overflow = visible.length < attributed.length
+            return (attributed, drawRect, overflow)
         }
 
         // First try 100% original font size inside the safe expanded vertical space!
@@ -818,14 +865,10 @@ struct SelectiveRedactionPageResult {
             chosen = best
         }
 
-        let finalHeight = max(baseDisplay.height, min(chosen.maxHeight, chosen.neededHeight))
-        let drawY = max(displayBounds.minY + 2, chosen.topY - finalHeight)
-        let drawRect = CGRect(x: columnMinX, y: drawY, width: columnWidth, height: max(8, chosen.topY - drawY))
-
         context.saveGState()
         context.concatenate(geometry.toDisplay.inverted())
         let setter = CTFramesetterCreateWithAttributedString(chosen.attributed as CFAttributedString)
-        let path = CGPath(rect: drawRect, transform: nil)
+        let path = CGPath(rect: chosen.drawRect, transform: nil)
         let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0), path, nil)
         context.textMatrix = .identity
         CTFrameDraw(frame, context)

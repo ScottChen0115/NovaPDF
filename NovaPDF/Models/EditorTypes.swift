@@ -42,15 +42,21 @@ struct TextFormat: Equatable {
             && lhs.color.usingColorSpace(.sRGB) == rhs.color.usingColorSpace(.sRGB)
     }
     var font: NSFont {
-        let base = NSFont(name: family, size: size) ?? NSFont.systemFont(ofSize: size)
+        let base: NSFont
+        if family.hasPrefix(".") || family.isEmpty {
+            base = NSFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
+        } else {
+            base = NSFont(name: family, size: size) ?? NSFont.systemFont(ofSize: size)
+        }
         var traits: NSFontTraitMask = []
         if bold { traits.insert(.boldFontMask) }
         if italic { traits.insert(.italicFontMask) }
-        return NSFontManager.shared.convert(base, toHaveTrait: traits)
+        return traits.isEmpty ? base : NSFontManager.shared.convert(base, toHaveTrait: traits)
     }
     init() {}
     init(font: NSFont?, color: NSColor?, height: CGFloat) {
-        family = font?.familyName ?? "PingFang SC"
+        let rawFamily = font?.familyName ?? "PingFang SC"
+        family = rawFamily.hasPrefix(".") ? "PingFang SC" : rawFamily
         size = font?.pointSize ?? max(6, min(120, height * 0.82))
         self.color = color ?? .black
         if let font {

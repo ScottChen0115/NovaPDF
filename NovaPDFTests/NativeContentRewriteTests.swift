@@ -219,8 +219,8 @@ final class NativeContentRewriteTests: XCTestCase {
         try pdf.stagedDiff.acceptAll(in: pdf)
         let rewritten1 = try pdf.page(1)
         let text1 = rewritten1.string ?? ""
-        XCTAssertTrue(text1.contains("Press ⌘F to search"))
-        XCTAssertTrue(text1.contains("categorized shortcuts."))
+        XCTAssertTrue(text1.contains("Press ⌘F to search"), "Missing start: \(text1)")
+        XCTAssertTrue(text1.contains("categorized shortcuts."), "Missing end: \(text1)")
         XCTAssertFalse(text1.contains("找词"), "Original CJK/symbol prefix must be completely stripped: \(text1)")
         XCTAssertFalse(text1.contains("查看分类快捷键"), "Original trailing CJK must be completely stripped: \(text1)")
     }
@@ -243,10 +243,10 @@ final class NativeContentRewriteTests: XCTestCase {
 
         let rewritten = try pdf.page(1)
         let text = rewritten.string ?? ""
-        XCTAssertTrue(text.contains("找词"), "Unselected prefix must remain intact")
-        XCTAssertTrue(text.contains("open the command palette directly"), "Full English translation must remain intact")
-        XCTAssertTrue(text.contains("查看分类快捷键"), "Trailing Chinese suffix must reflow cleanly without loss")
-        XCTAssertFalse(text.contains("分屏对照"), "Replaced Chinese middle segment must be removed")
+        XCTAssertTrue(text.contains("找词"), "Unselected prefix must remain intact: \(text)")
+        XCTAssertTrue(text.contains("open the command palette directly"), "Full English translation must remain intact: \(text)")
+        XCTAssertTrue(text.contains("查看分类快捷键"), "Trailing Chinese suffix must reflow cleanly without loss: \(text)")
+        XCTAssertFalse(text.contains("分屏对照"), "Replaced Chinese middle segment must be removed: \(text)")
     }
 
     @MainActor func testSelectionCardToolbarSizesOnOneCrispRowWithoutVerticalWrapping() throws {
