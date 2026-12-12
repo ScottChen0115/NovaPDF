@@ -1,5 +1,6 @@
 import AppKit
 import PDFKit
+import SwiftUI
 import XCTest
 @testable import NovaPDF
 
@@ -132,5 +133,86 @@ final class NativeContentRewriteTests: XCTestCase {
         let updated = try pdf.page(1)
         XCTAssertTrue((updated.string ?? "").contains("Scanned Vector Fix"))
         XCTAssertTrue(updated.annotations.isEmpty)
+    }
+
+    @MainActor func testFieldGuidePartialMultiLineEnglishTranslationWrapsWithoutOverlapOrClipping() throws {
+        let pdf = PDFController(document: FieldGuide.make(), name: "guide.pdf", undo: UndoManager())
+        let page2 = try pdf.page(2)
+        let aiBounds = try pdf.exactSelection("AI", on: page2).bounds(for: page2)
+        // Select from "的修改" through "接受。" (leaving "AI" unselected at the start of Line 1).
+        let partialQuote = "的修改是一份提案，不会直接写进 PDF。先在画布上核对原句和新句，再决定是否接受。"
+        let selection = try pdf.exactSelection(partialQuote, on: page2)
+        let target = try XCTUnwrap(InlineEditTarget.fromSelection(selection))
+        XCTAssertGreaterThan(target.lineRects.count, 1)
+
+        let english = "The revisions are a proposal and will not be written directly into the PDF. Review the original and new wording on the canvas first, then decide whether to accept."
+        try pdf.stageInlineText(
+            pageNumber: 2,
+            rects: target.lineRects,
+            oldText: target.source,
+            newText: english,
+            paragraphBounds: target.bounds
+        )
+        try pdf.stagedDiff.acceptAll(in: pdf)
+
+        let rewritten = try pdf.page(2)
+        let text = rewritten.string ?? ""
+        XCTAssertTrue(text.contains("AI"), "Unselected prefix AI must remain untouched")
+        XCTAssertTrue(text.contains("The revisions are a proposal"), "Start of translation must be present")
+        XCTAssertTrue(text.contains("decide whether to accept."), "End of translation must NOT be clipped mid-sentence: \(text)")
+        XCTAssertFalse(text.contains("一份提案"), "Replaced Chinese text must be removed from content stream")
+
+        // Verify the English translation wrapped cleanly across multiple lines (not compressed onto 1 line).
+        let engSel = try pdf.exactSelection("The revisions are a proposal", on: rewritten)
+        let endSel = try pdf.exactSelection("decide whether to accept.", on: rewritten)
+        let firstLineRect = engSel.bounds(for: rewritten)
+        let lastLineRect = endSel.bounds(for: rewritten)
+        XCTAssertGreaterThan(firstLineRect.minY, lastLineRect.maxY - 2, "Long English translation must wrap onto multiple lines")
+        XCTAssertGreaterThanOrEqual(firstLineRect.minX, aiBounds.maxX - 2, "First line must indent past unselected AI prefix without overlap")
+    }
+
+    @MainActor func testFieldGuideMidLineToMidLineTranslationReflowsTrailingSuffixWithoutOverlap() throws {
+        let pdf = PDFController(document: FieldGuide.make(), name: "guide.pdf", undo: UndoManager())
+        let page1 = try pdf.page(1)
+        let midQuote = "分屏对照同一份文档。按 ⇧⌘P 直接打开命令面板；按 ⌘/"
+        let selection = try pdf.exactSelection(midQuote, on: page1)
+        let target = try XCTUnwrap(InlineEditTarget.fromSelection(selection))
+
+        let english = "to split-screen compare the same document. Press ⇧⌘P to open the command palette directly. Press ⌘/"
+        try pdf.stageInlineText(
+            pageNumber: 1,
+            rects: target.lineRects,
+            oldText: target.source,
+            newText: english,
+            paragraphBounds: target.lineRects.count > 1 ? target.bounds : nil
+        )
+        try pdf.stagedDiff.acceptAll(in: pdf)
+
+        let rewritten = try pdf.page(1)
+        let text = rewritten.string ?? ""
+        XCTAssertTrue(text.contains("按 ⌘F 找词"), "Unselected prefix must remain intact")
+        XCTAssertTrue(text.contains("open the command palette directly"), "Full English translation must remain intact")
+        XCTAssertTrue(text.contains("查看分类快捷键"), "Trailing Chinese suffix must reflow cleanly without loss")
+        XCTAssertFalse(text.contains("分屏对照同一份文档"), "Replaced Chinese middle segment must be removed")
+    }
+
+    @MainActor func testSelectionCardToolbarSizesOnOneCrispRowWithoutVerticalWrapping() throws {
+        let pdf = PDFController(document: FieldGuide.make(), name: "guide.pdf", undo: UndoManager())
+        let agent = AgentSession(pdf: pdf)
+        let page = try pdf.page(1)
+        let selection = try pdf.exactSelection("这份指南", on: page)
+        let region = SelectionRegion(
+            page: page,
+            bounds: selection.bounds(for: page),
+            selection: selection,
+            text: "这份指南",
+            anchor: CGRect(x: 100, y: 200, width: 120, height: 18)
+        )
+        let host = NSHostingView(rootView: SelectionCard(region: region, pdf: pdf, agent: agent))
+        host.layoutSubtreeIfNeeded()
+        let size = host.fittingSize
+        // Natural toolbar must be wide enough for all 5 dots + actions + ⌘K + 4 pills on ONE single row (<= 48pt tall).
+        XCTAssertGreaterThan(size.width, 380, "SelectionCard toolbar must not collapse to cramped width: \(size)")
+        XCTAssertLessThanOrEqual(size.height, 48, "SelectionCard pills must stay single-line and never wrap vertically: \(size)")
     }
 }

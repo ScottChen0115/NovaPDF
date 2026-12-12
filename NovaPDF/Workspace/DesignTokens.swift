@@ -110,6 +110,8 @@ struct StudioKeycap: View {
     var body: some View {
         Text(text)
             .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .lineLimit(1)
+            .fixedSize()
             .foregroundStyle(.secondary)
             .padding(.horizontal, 5).padding(.vertical, 2)
             .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4, style: .continuous))

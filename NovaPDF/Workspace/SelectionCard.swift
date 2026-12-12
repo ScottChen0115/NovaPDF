@@ -140,24 +140,30 @@ struct SelectionCard: View {
                     pdf.openInlineAI()
                 } label: {
                     HStack(spacing: 4) {
-                        Text("改写").font(.system(size: 11.5, weight: .semibold))
+                        Text("改写").font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
                         StudioKeycap(text: "⌘K")
-                    }.foregroundStyle(DesignTokens.accentPrimary)
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(DesignTokens.accentSoft, in: Capsule())
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(DesignTokens.accentPrimary)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(DesignTokens.accentSoft, in: Capsule())
                 }.help("原位 AI 编辑 (⌘K)").disabled(!pdf.document.allowsCommenting)
                 ForEach(["解释", "翻译", "摘要", "追问"], id: \.self) { title in
                     Button {
                         let answer = SelectionAnswer(region); pdf.presentation.answer = answer
                         if title != "追问" { answer.start(title, agent: agent) }
                     } label: {
-                        Text(title).font(.system(size: 11.5, weight: .medium))
+                        Text(title).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(DesignTokens.accentPrimary)
-                            .padding(.horizontal, 5).padding(.vertical, 4)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
                             .background(DesignTokens.accentSoft, in: Capsule())
                     }.disabled(!pdf.document.allowsCopying)
                 }
-            }.buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 6)
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 }

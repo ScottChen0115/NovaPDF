@@ -153,12 +153,20 @@ struct WorkspaceView: View {
         .overlay {
             if active, pdf.presentation.inlineEdit == nil, let region = pdf.presentation.selectedRegion {
                 GeometryReader { g in
-                    let width = min(pdf.presentation.answer == nil ? 336.0 : 356, max(1,g.size.width-12))
-                    SelectionCard(region: region, pdf: pdf, agent: agent).frame(width: width)
-                        .modifier(StudioFloatingSurface(cornerRadius: pdf.presentation.answer == nil ? 18 : 14))
-                        .modifier(SelectionPlacement(anchor: region.anchor, available: g.size))
+                    let expandedWidth = min(380.0, max(1, g.size.width - 16))
+                    Group {
+                        if pdf.presentation.answer == nil {
+                            SelectionCard(region: region, pdf: pdf, agent: agent)
+                                .fixedSize()
+                                .frame(maxWidth: max(1, g.size.width - 16))
+                        } else {
+                            SelectionCard(region: region, pdf: pdf, agent: agent)
+                                .frame(width: expandedWidth)
+                        }
+                    }
+                    .modifier(StudioFloatingSurface(cornerRadius: pdf.presentation.answer == nil ? 18 : 14))
+                    .modifier(SelectionPlacement(anchor: region.anchor, available: g.size))
                 }
-
             }
         }
         .overlay { if active { SmartTableOverlay(pdf: pdf, reader: reader, agent: agent) } }

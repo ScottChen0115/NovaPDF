@@ -68,9 +68,11 @@ struct PageContentAnalysis: Sendable {
 
     var hasTextOperators: Bool { !textRuns.isEmpty }
 
-    func textRuns(intersecting rect: CGRect, tolerance: CGFloat = 1.0) -> [TextOperatorRun] {
-        let target = rect.insetBy(dx: -tolerance, dy: -tolerance)
+    func textRuns(intersecting rect: CGRect, tolerance: CGFloat = 1.5) -> [TextOperatorRun] {
+        let target = rect.insetBy(dx: -tolerance, dy: -max(tolerance, 2.0))
         return textRuns.filter { run in
+            let center = CGPoint(x: run.bounds.midX, y: run.bounds.midY)
+            if target.contains(center) { return true }
             let hit = run.bounds.intersection(target)
             guard !hit.isEmpty else { return false }
             let minH = min(run.bounds.height, rect.height)
@@ -94,18 +96,39 @@ struct PageContentAnalysis: Sendable {
 }
 
 private struct PDFFontMetricsInfo {
+    struct CIDWidthRange {
+        let start: Int
+        let end: Int
+        let width: CGFloat
+    }
     let baseFontName: String?
     let isCID: Bool
     let firstChar: Int
     let widths: [CGFloat]
+    let cidWidths: [Int: CGFloat]
+    let cidRanges: [CIDWidthRange]
     let defaultWidth: CGFloat
 
     func advanceThousandths(for bytes: [UInt8]) -> CGFloat {
         guard !bytes.isEmpty else { return 0 }
         if isCID {
-            // Type0 / Identity-H typically encodes 2 bytes per glyph.
-            let glyphCount = max(1, (bytes.count + 1) / 2)
-            return CGFloat(glyphCount) * defaultWidth
+            // Type0 / Identity-H encodes 2-byte big-endian CIDs per glyph.
+            var total: CGFloat = 0
+            var i = 0
+            while i < bytes.count {
+                let hi = Int(bytes[i])
+                let lo = (i + 1 < bytes.count) ? Int(bytes[i + 1]) : 0
+                let cid = (hi << 8) | lo
+                if let exact = cidWidths[cid] {
+                    total += exact
+                } else if let range = cidRanges.first(where: { cid >= $0.start && cid <= $0.end }) {
+                    total += range.width
+                } else {
+                    total += defaultWidth
+                }
+                i += 2
+            }
+            return total
         }
         var total: CGFloat = 0
         for b in bytes {
@@ -260,6 +283,8 @@ enum PDFStreamParser {
             }
 
             var defaultWidth: CGFloat = isCID ? 1000 : 550
+            var cidWidths = [Int: CGFloat]()
+            var cidRanges = [PDFFontMetricsInfo.CIDWidthRange]()
             if isCID {
                 var descendants: CGPDFArrayRef?
                 if CGPDFDictionaryGetArray(dict, "DescendantFonts", &descendants), let descendants,
@@ -269,6 +294,42 @@ enum PDFStreamParser {
                         var dw: CGPDFReal = 1000
                         if CGPDFDictionaryGetNumber(cidDict, "DW", &dw), dw > 0 {
                             defaultWidth = CGFloat(dw)
+                        }
+                        var wArray: CGPDFArrayRef?
+                        if CGPDFDictionaryGetArray(cidDict, "W", &wArray), let wArray {
+                            let wCount = CGPDFArrayGetCount(wArray)
+                            var idx = 0
+                            while idx < wCount {
+                                var cFirst: CGPDFInteger = 0
+                                guard CGPDFArrayGetInteger(wArray, idx, &cFirst) else {
+                                    idx += 1
+                                    continue
+                                }
+                                idx += 1
+                                guard idx < wCount else { break }
+                                var subArray: CGPDFArrayRef?
+                                if CGPDFArrayGetArray(wArray, idx, &subArray), let subArray {
+                                    let subCount = CGPDFArrayGetCount(subArray)
+                                    for k in 0..<subCount {
+                                        var w: CGPDFReal = 0
+                                        if CGPDFArrayGetNumber(subArray, k, &w) {
+                                            cidWidths[Int(cFirst) + k] = CGFloat(w)
+                                        }
+                                    }
+                                    idx += 1
+                                } else {
+                                    var cLast: CGPDFInteger = 0
+                                    var w: CGPDFReal = 0
+                                    if idx + 1 < wCount,
+                                       CGPDFArrayGetInteger(wArray, idx, &cLast),
+                                       CGPDFArrayGetNumber(wArray, idx + 1, &w) {
+                                        cidRanges.append(.init(start: Int(cFirst), end: Int(cLast), width: CGFloat(w)))
+                                        idx += 2
+                                    } else {
+                                        idx += 1
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -283,6 +344,8 @@ enum PDFStreamParser {
                 isCID: isCID,
                 firstChar: Int(firstChar),
                 widths: widths,
+                cidWidths: cidWidths,
+                cidRanges: cidRanges,
                 defaultWidth: defaultWidth
             )
         }, Unmanaged.passUnretained(collector).toOpaque())
