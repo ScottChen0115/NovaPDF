@@ -61,14 +61,14 @@ final class InteractionTests: XCTestCase {
         evidence.name = "Synthetic window – staged rewrite before approval"
         evidence.lifetime = .keepAlways
         add(evidence)
-        let page = try pdf.page(1)
-        XCTAssertFalse(page.annotations.contains { $0.contents == "Reviewed clause" })
+        XCTAssertFalse((try pdf.page(1).string ?? "").contains("Reviewed clause"))
         win.makeFirstResponder(pdf.view)
         XCTAssertTrue(win.performKeyEquivalent(with: try key(16, "y", in: win, flags: .command)))
         XCTAssertTrue(pdf.stagedDiff.hunks.isEmpty)
-        XCTAssertTrue(page.annotations.contains { $0.contents == "Reviewed clause" })
+        XCTAssertTrue((try pdf.page(1).string ?? "").contains("Reviewed clause"))
+        XCTAssertTrue(try pdf.page(1).annotations.filter { $0.novaRole == "mask" }.isEmpty)
         pdf.undo.undo()
-        XCTAssertFalse(page.annotations.contains { $0.contents == "Reviewed clause" })
+        XCTAssertFalse((try pdf.page(1).string ?? "").contains("Reviewed clause"))
     }
 
     @MainActor func testCommandBackspaceRejectsOnCanvasButNotWhileEditingOrComposing() async throws {

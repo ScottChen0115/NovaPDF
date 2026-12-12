@@ -90,9 +90,13 @@ final class InlineEditRoutingTests: XCTestCase {
         XCTAssertTrue(page.annotations.isEmpty)
         try pdf.stagedDiff.acceptCurrent(in: pdf)
         XCTAssertTrue(pdf.stagedDiff.hunks.isEmpty)
-        XCTAssertTrue(page.annotations.contains { $0.contents == "重写正文" })
+        XCTAssertTrue((try pdf.page(1).string ?? "").contains("重写正文"))
+        XCTAssertFalse((try pdf.page(1).string ?? "").contains("纸上阅读"))
+        XCTAssertTrue(try pdf.page(1).annotations.filter { $0.novaRole == "mask" }.isEmpty)
         pdf.undo.undo()
-        XCTAssertTrue(page.annotations.isEmpty)
+        XCTAssertTrue((try pdf.page(1).string ?? "").contains("纸上阅读"))
+        XCTAssertFalse((try pdf.page(1).string ?? "").contains("重写正文"))
+        XCTAssertTrue(try pdf.page(1).annotations.isEmpty)
     }
 
     @MainActor func testInlineNoteCanBeAcceptedAtItsPreviewedLocation() async throws {

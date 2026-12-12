@@ -55,11 +55,13 @@ extension PDFController {
         edit("更改颜色", pages: items.compactMap(\.page)) {
             for a in items {
                 if a.type == "FreeText" {
-                    a.fontColor = ink.color
+                    a.fontColor = ink.color.withAlphaComponent(1)
                 } else if a.novaRole == "highlighterPen" {
                     a.color = ink.color.withAlphaComponent(0.42)
-                } else {
+                } else if a.isMarkup || a.type == "Text" {
                     a.color = ink.color
+                } else {
+                    a.color = ink.color.withAlphaComponent(1)
                 }
             }
         } revert: {

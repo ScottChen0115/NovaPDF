@@ -122,10 +122,18 @@ final class VectorAppearanceTests: XCTestCase {
         for item in [circle, line, ft, pen, hi] {
             try pdf.recolor(item, ink: .lavender)
         }
-        XCTAssertEqual(circle.color.usingColorSpace(.sRGB), Ink.lavender.color.usingColorSpace(.sRGB))
-        XCTAssertEqual(line.color.usingColorSpace(.sRGB), Ink.lavender.color.usingColorSpace(.sRGB))
-        XCTAssertEqual(ft.fontColor?.usingColorSpace(.sRGB), Ink.lavender.color.usingColorSpace(.sRGB))
-        XCTAssertEqual(pen.color.usingColorSpace(.sRGB), Ink.lavender.color.usingColorSpace(.sRGB))
+        let targetRGB = try XCTUnwrap(Ink.lavender.color.usingColorSpace(.sRGB))
+        func assertRGBMatches(_ actual: NSColor?, label: String) throws {
+            let c = try XCTUnwrap(actual?.usingColorSpace(.sRGB), label)
+            XCTAssertEqual(c.redComponent, targetRGB.redComponent, accuracy: 0.02, label)
+            XCTAssertEqual(c.greenComponent, targetRGB.greenComponent, accuracy: 0.02, label)
+            XCTAssertEqual(c.blueComponent, targetRGB.blueComponent, accuracy: 0.02, label)
+        }
+        try assertRGBMatches(circle.color, label: "Circle")
+        try assertRGBMatches(line.color, label: "Line")
+        try assertRGBMatches(ft.fontColor, label: "FreeText")
+        try assertRGBMatches(pen.color, label: "Pen")
+        try assertRGBMatches(hi.color, label: "Highlighter")
         XCTAssertLessThan(hi.color.alphaComponent, 0.5)
     }
 }

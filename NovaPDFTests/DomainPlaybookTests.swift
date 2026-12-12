@@ -33,8 +33,11 @@ final class DomainPlaybookTests: XCTestCase {
         XCTAssertEqual(old, Self.contractClause)
         XCTAssertEqual(replacement, "Liability cap shall be 100 dollars.")
         try pdf.stagedDiff.acceptCurrent(in: pdf)
-        XCTAssertTrue(try pdf.page(1).annotations.contains { $0.contents == "Liability cap shall be 100 dollars." })
+        XCTAssertTrue((try pdf.page(1).string ?? "").contains("Liability cap shall be 100 dollars."))
+        XCTAssertTrue(try pdf.page(1).annotations.filter { $0.novaRole == "mask" }.isEmpty)
         pdf.undo.undo()
+        XCTAssertFalse((try pdf.page(1).string ?? "").contains("Liability cap shall be 100 dollars."))
+        XCTAssertTrue((try pdf.page(1).string ?? "").contains(Self.contractClause))
         XCTAssertTrue(try pdf.page(1).annotations.isEmpty)
     }
 
