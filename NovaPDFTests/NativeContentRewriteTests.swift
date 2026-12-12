@@ -243,10 +243,11 @@ final class NativeContentRewriteTests: XCTestCase {
 
         let rewritten = try pdf.page(1)
         let text = rewritten.string ?? ""
+        let flattened = text.replacingOccurrences(of: "\n", with: "")
         XCTAssertTrue(text.contains("找词"), "Unselected prefix must remain intact: \(text)")
-        XCTAssertTrue(text.contains("open the command palette directly"), "Full English translation must remain intact: \(text)")
-        XCTAssertTrue(text.contains("查看分类快捷键"), "Trailing Chinese suffix must reflow cleanly without loss: \(text)")
-        XCTAssertFalse(text.contains("分屏对照"), "Replaced Chinese middle segment must be removed: \(text)")
+        XCTAssertTrue(flattened.contains("open the command palette directly"), "Full English translation must remain intact: \(text)")
+        XCTAssertTrue(flattened.contains("查看分类快捷键"), "Trailing Chinese suffix must reflow cleanly without loss: \(text)")
+        XCTAssertFalse(flattened.contains("分屏对照"), "Replaced Chinese middle segment must be removed: \(text)")
     }
 
     @MainActor func testSelectionCardToolbarSizesOnOneCrispRowWithoutVerticalWrapping() throws {

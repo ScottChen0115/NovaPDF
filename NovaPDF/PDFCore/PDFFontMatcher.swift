@@ -102,14 +102,10 @@ import PDFKit
     ) -> (format: TextFormat, baselineOrigin: CGPoint?) {
         let content = analysis ?? PDFStreamParser.analyze(page)
         let hint = textHint.isEmpty ? (selection?.string ?? "") : textHint
-        let attributed = selection?.attributedString
-        let attrs = (attributed?.length ?? 0) > 0 ? attributed?.attributes(at: 0, effectiveRange: nil) : nil
-        let attrFont = attrs?[.font] as? NSFont
-        let attrColor = attrs?[.foregroundColor] as? NSColor
 
         if let dominant = content.dominantStyle(in: rect) {
             let size = max(5, min(144, dominant.fontSize))
-            let matched = matchFont(pdfFontName: dominant.baseFontName ?? attrFont?.fontName,
+            let matched = matchFont(pdfFontName: dominant.baseFontName,
                                     pointSize: size, textHint: hint)
             var format = TextFormat()
             format.family = matched.family
@@ -120,6 +116,10 @@ import PDFKit
             return (format, dominant.baselineOrigin)
         }
 
+        let attributed = selection?.attributedString
+        let attrs = (attributed?.length ?? 0) > 0 ? attributed?.attributes(at: 0, effectiveRange: nil) : nil
+        let attrFont = attrs?[.font] as? NSFont
+        let attrColor = attrs?[.foregroundColor] as? NSColor
         let paper = PageRendering.paper(on: page, near: rect)
         let color = attrColor ?? PageRendering.lettering(on: page, in: rect, paper: paper)
 
