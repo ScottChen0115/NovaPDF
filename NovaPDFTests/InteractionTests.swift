@@ -118,7 +118,9 @@ final class InteractionTests: XCTestCase {
         XCTAssertEqual(toolbar.centeredItemIdentifier?.rawValue, "mode")
         func check() throws {
             let commands = toolbar.items.filter { $0.itemIdentifier != .flexibleSpace }
-            XCTAssertEqual(commands.map { $0.itemIdentifier.rawValue }, ["side","mode","split","appearance","find","palette","agent"])
+            XCTAssertEqual(commands.map { $0.itemIdentifier.rawValue }, ["side","page","mode","split","appearance","find","palette","agent"])
+            let pageCmd = try XCTUnwrap(commands.first { $0.itemIdentifier.rawValue == "page" })
+            XCTAssertTrue(pageCmd.title.contains("/ 5"))
             let segment = try XCTUnwrap(commands.first { $0.itemIdentifier.rawValue == "mode" }?.view as? NSSegmentedControl)
             XCTAssertNotNil(segment.window)
             let rect = segment.convert(segment.bounds, to: nil)

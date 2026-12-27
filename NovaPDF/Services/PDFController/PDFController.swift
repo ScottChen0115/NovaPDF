@@ -39,6 +39,8 @@ final class PDFController: NSObject {
     var exportProgress: (current: Int, total: Int)?
     var chosen: Set<Int> = []
     var error: String?
+    var toast: WorkspaceToast?
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
     var query = "" { didSet { if oldValue != query { search() } } }
     var searchOptions = SearchOptions() { didSet { if oldValue != searchOptions { search() } } }
     var matches: [PDFSelection] = []
@@ -75,7 +77,7 @@ final class PDFController: NSObject {
         self.undo = undo
         self.isLocked = document.isLocked
         undo.groupsByEvent = false
-        outline = document.outlineRoot.map { OutlineEntry(node: $0).children ?? [] } ?? []
+        outline = OutlineEntry.rootChildren(of: document.outlineRoot)
         super.init()
         stagedDiff.pdf = self
         project.primaryName = { [weak self] in self?.name ?? "" }
@@ -88,7 +90,13 @@ final class PDFController: NSObject {
                 dismissSelection()
                 closeInlineAI(focus: false)
                 select(nil)
+            } else {
+                project.activeLinkedView?.highlightedSelections = nil
             }
+            searchTask?.cancel()
+            matches = []
+            matchIndex = 0
+            view.highlightedSelections = nil
             presentation.pageStudio = false
         }
         view.owner = self
@@ -109,6 +117,7 @@ final class PDFController: NSObject {
                 if reader.backgroundColor != desk { reader.backgroundColor = desk }
                 reader.refreshAdornments()
             }
+            self.project.applyTheme(self.presentation.theme)
         }
         let center = NotificationCenter.default
         for notification in [NSNotification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange, .NSUndoManagerDidCloseUndoGroup] {
@@ -138,6 +147,8 @@ final class PDFController: NSObject {
     func unlock(password: String) -> Bool {
         guard document.unlock(withPassword: password), !document.isLocked, document.pageCount > 0 else { return false }
         isLocked = false
+        let pages = Set((0..<document.pageCount).compactMap { document.page(at: $0) })
+        session.invalidate(pages)
         refreshOutline()
         view.document = document
         view.initialPage = document.page(at: 0)
@@ -146,7 +157,89 @@ final class PDFController: NSObject {
         return true
     }
     func refreshOutline() {
-        outline = document.outlineRoot.map { OutlineEntry(node: $0).children ?? [] } ?? []
+        outline = OutlineEntry.rootChildren(of: document.outlineRoot)
+    }
+    var activeDisplayPageNumber: Int {
+        isPrimaryDocumentActive ? pageNumber : project.activePageNumber
+    }
+    var activeDisplayPageCount: Int {
+        isPrimaryDocumentActive ? count : (project.activeDocument?.pageCount ?? 1)
+    }
+    func jumpToDisplayPage(_ number: Int) {
+        if isPrimaryDocumentActive {
+            if let target = try? page(number) { jump(target) }
+        } else if let linked = project.activeDocument {
+            _ = project.navigate(to: linked.id, pageNumber: number)
+        }
+    }
+    func notify(_ message: String, symbol: String = "info.circle", warning: Bool = false, action: WorkspaceToast.Action? = nil) {
+        toastTask?.cancel()
+        let entry = WorkspaceToast(message: message, symbol: symbol, isWarning: warning, action: action)
+        toast = entry
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2800))
+            guard let self, !Task.isCancelled, self.toast?.id == entry.id else { return }
+            self.toast = nil
+        }
+    }
+    func dismissToast() {
+        toastTask?.cancel()
+        toast = nil
+    }
+    func suggestedBookmarkTitle(for number: Int? = nil) -> String {
+        let target = number ?? pageNumber
+        if let raw = (try? page(target))?.string {
+            for line in raw.components(separatedBy: .newlines) {
+                let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if clean.count >= 2 {
+                    return clean.count > 36 ? String(clean.prefix(36)) + "…" : clean
+                }
+            }
+        }
+        return "第 \(target) 页"
+    }
+    func exportAnnotationsMarkdown() -> String {
+        var lines = ["# \(name) · 批注笔记", ""]
+        var total = 0
+        for index in 0..<count {
+            guard let page = document.page(at: index) else { continue }
+            var seenGroups = Set<String>()
+            var pageItems = [PDFAnnotation]()
+            for item in page.annotations where item.isEditableObject && !item.isPageDecoration && item.novaRole != "mask" {
+                if let groupID = item.userName, groupID.hasPrefix("NovaPDF.group.") {
+                    if !seenGroups.insert(groupID).inserted { continue }
+                }
+                pageItems.append(item)
+            }
+            guard !pageItems.isEmpty else { continue }
+            let n = index + 1
+            let chapter = outline.compactMap { entry -> (Int, String)? in
+                guard let p = entry.page, let num = number(of: p), num <= n else { return nil }
+                return (num, entry.title)
+            }.max { $0.0 < $1.0 }?.1
+            lines.append(chapter.map { "## 第 \(n) 页 · \($0)" } ?? "## 第 \(n) 页")
+            lines.append("")
+            for item in pageItems {
+                total += 1
+                let members = group(item).filter { $0.page === page }
+                let quote = members.compactMap { page.selection(for: $0.bounds)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+                let note = (item.popup?.contents ?? item.contents ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                lines.append("- **[\(item.caption)]** `[p.\(n)]`")
+                if !quote.isEmpty && item.type != "FreeText" && item.type != "Text" {
+                    lines.append("  > \(quote.replacingOccurrences(of: "\n", with: " "))")
+                }
+                if !note.isEmpty {
+                    lines.append("  - 备注：\(note.replacingOccurrences(of: "\n", with: " "))")
+                }
+            }
+            lines.append("")
+        }
+        if total == 0 {
+            lines.append("_当前文档暂无批注。_")
+        }
+        return lines.joined(separator: "\n")
     }
     func prepareAnnotationIndex() {
         guard !document.isEncrypted, session.lease != nil else { return }
@@ -165,6 +258,8 @@ final class PDFController: NSObject {
         session.annotations.discardSourceIndex()
         session.previews.close()
         searchTask?.cancel()
+        toastTask?.cancel()
+        toast = nil
         cancelExport()
         dismissSelection()
         view.cancelInline()

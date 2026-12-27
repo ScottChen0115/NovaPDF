@@ -254,7 +254,7 @@ struct CopilotCapsule: View {
 
     @ViewBuilder private var acceptButton: some View {
         if sheetShortcuts {
-            plainAccept.keyboardShortcut(.tab, modifiers: [])
+            plainAccept.keyboardShortcut(.tab, modifiers: .option)
         } else { plainAccept }
     }
 
@@ -262,7 +262,7 @@ struct CopilotCapsule: View {
         Button(action: accept) {
             Label(suggestion.title, systemImage: suggestion.symbol)
                 .font(.caption.weight(.medium))
-            StudioKeycap(text: "Tab")
+            StudioKeycap(text: "⌥Tab")
         }.buttonStyle(.plain)
     }
 

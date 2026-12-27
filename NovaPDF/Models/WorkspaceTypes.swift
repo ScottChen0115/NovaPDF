@@ -27,16 +27,45 @@ struct WorkspaceError: LocalizedError {
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
 }
+struct WorkspaceToast: Identifiable, Equatable {
+    enum Action: Equatable {
+        case openSettings
+        case switchToPrimary
+        var title: String {
+            switch self {
+            case .openSettings: "打开设置…"
+            case .switchToPrimary: "切回主文档"
+            }
+        }
+    }
+    let id = UUID()
+    let message: String
+    let symbol: String
+    let isWarning: Bool
+    let action: Action?
+}
 struct OutlineEntry: Identifiable {
     let id = UUID()
+    let path: [Int]
     let title: String
     let page: PDFPage?
     let children: [OutlineEntry]?
-    init(node: PDFOutline) {
+    init(node: PDFOutline, path: [Int] = []) {
+        self.path = path
         title = node.label ?? "未命名章节"
         page = (node.destination ?? (node.action as? PDFActionGoTo)?.destination)?.page
-        let items = (0..<node.numberOfChildren).compactMap { node.child(at: $0) }.map(OutlineEntry.init)
+        let items = (0..<node.numberOfChildren).compactMap { index -> OutlineEntry? in
+            guard let child = node.child(at: index) else { return nil }
+            return OutlineEntry(node: child, path: path + [index])
+        }
         children = items.isEmpty ? nil : items
+    }
+    static func rootChildren(of root: PDFOutline?) -> [OutlineEntry] {
+        guard let root else { return [] }
+        return (0..<root.numberOfChildren).compactMap { index -> OutlineEntry? in
+            guard let child = root.child(at: index) else { return nil }
+            return OutlineEntry(node: child, path: [index])
+        }
     }
 }
 enum PageGeometry {

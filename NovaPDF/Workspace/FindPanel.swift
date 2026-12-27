@@ -31,11 +31,21 @@ struct SearchOptions: Equatable, Sendable {
             let atom = "[" + members.map { String($0) }.joined() + "]"
             for member in members { atoms[member] = atom }
         }
+        for (a, b): (Unicode.Scalar, Unicode.Scalar) in [
+            ("\u{3001}", "\u{FF64}"), ("\u{3002}", "\u{FF61}"),
+            ("\u{300C}", "\u{FF62}"), ("\u{300D}", "\u{FF63}")
+        ] {
+            let atom = "[\(a)\(b)]"
+            atoms[a] = atom
+            atoms[b] = atom
+        }
         return atoms
     }()
 
     private static func literalPattern(_ query: String) -> String {
-        guard query.unicodeScalars.contains(where: { (0x2F00...0x9FFF).contains($0.value) }) else {
+        guard query.unicodeScalars.contains(where: {
+            (0x2F00...0x9FFF).contains($0.value) || (0xFF61...0xFF64).contains($0.value)
+        }) else {
             return NSRegularExpression.escapedPattern(for: query)
         }
         var result = "", literal = ""
@@ -79,7 +89,7 @@ struct FindPanel: View {
                 Toggle("整词", isOn: $pdf.searchOptions.wholeWord)
                 Toggle(".*", isOn: $pdf.searchOptions.regex).help("正则表达式")
                 Spacer()
-                if !pdf.matches.isEmpty, pdf.document.allowsCommenting {
+                if !pdf.matches.isEmpty, pdf.canPerformPrimaryActions, pdf.document.allowsCommenting {
                     Button("标记脱敏") {
                         pdf.attempt { _ = try pdf.markRedactions(matching: pdf.query, options: pdf.searchOptions) }
                     }.help("将所有匹配结果标记为待真脱敏区域")
@@ -95,7 +105,7 @@ struct FindPanel: View {
                             if let page = pdf.matches[i].pages.first {
                                 Button { pdf.revealMatch(i) } label: {
                                     HStack(alignment: .top, spacing: 8) {
-                                        Text("P.\(pdf.number(of: page) ?? 1)")
+                                        Text("P.\(pdf.displayPageNumber(of: page))")
                                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                             .foregroundStyle(DesignTokens.accentPrimary)
                                             .padding(.horizontal, 5).padding(.vertical, 1.5)

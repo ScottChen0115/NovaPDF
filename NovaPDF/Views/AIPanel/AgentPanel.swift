@@ -179,30 +179,55 @@ struct AgentPanel: View {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary)
                     Text(notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Spacer(minLength: 0)
+                    if APISettings.isMissingCredentialError(notice) {
+                        Button("打开设置…") {
+                            (NSApp.delegate as? ApplicationDelegate)?.showSettings()
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.mini)
+                    }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 8)
             }
             hairline
             VStack(alignment: .leading, spacing: 9) {
                 if !agent.pdf.selectedText.isEmpty && !agent.busy {
-                    HStack(spacing: 6) {
-                        Image(systemName: "text.quote").font(.caption2).foregroundStyle(DesignTokens.accentPrimary)
-                        Text("已选 \(agent.pdf.selectedText.count) 字").font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        ForEach(["解释", "翻译", "总结"], id: \.self) { action in
-                            Button(action) {
+                    if agent.pdf.presentation.selectedRegion != nil {
+                        HStack(spacing: 6) {
+                            Image(systemName: "text.quote").font(.caption2).foregroundStyle(DesignTokens.accentPrimary)
+                            Text("已关联当前选段（\(agent.pdf.selectedText.count) 字）").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("引用到输入框") {
                                 guard let text = agent.pdf.safeSelectionText(agent.pdf.view.currentSelection) else { return }
-                                agent.send("请\(action)以下选段：\n" + String(text.prefix(1500)))
+                                let snippet = String(text.prefix(1500))
+                                agent.input = agent.input.isEmpty ? "关于以下选段：\n\(snippet)\n" : agent.input + "\n\(snippet)"
                             }
                             .font(.system(size: 11, weight: .medium)).buttonStyle(.plain)
                             .foregroundStyle(DesignTokens.accentPrimary)
-                            .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(DesignTokens.accentSoft, in: Capsule())
                         }
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(DesignTokens.accentPrimary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(DesignTokens.accentPrimary.opacity(0.14), lineWidth: 0.5))
+                    } else {
+                        HStack(spacing: 6) {
+                            Image(systemName: "text.quote").font(.caption2).foregroundStyle(DesignTokens.accentPrimary)
+                            Text("已选 \(agent.pdf.selectedText.count) 字").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            ForEach(["解释", "翻译", "总结"], id: \.self) { action in
+                                Button(action) {
+                                    guard let text = agent.pdf.safeSelectionText(agent.pdf.view.currentSelection) else { return }
+                                    agent.send("请\(action)以下选段：\n" + String(text.prefix(1500)))
+                                }
+                                .font(.system(size: 11, weight: .medium)).buttonStyle(.plain)
+                                .foregroundStyle(DesignTokens.accentPrimary)
+                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(DesignTokens.accentSoft, in: Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 9).padding(.vertical, 6)
+                        .background(DesignTokens.accentPrimary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(DesignTokens.accentPrimary.opacity(0.14), lineWidth: 0.5))
                     }
-                    .padding(.horizontal, 9).padding(.vertical, 6)
-                    .background(DesignTokens.accentPrimary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(DesignTokens.accentPrimary.opacity(0.14), lineWidth: 0.5))
                 }
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {

@@ -260,7 +260,7 @@ extension PDFController {
         if presentation.inlineEdit != nil { closeInlineAI(); return }
         let target = inlineEditTarget ?? (fallbackToPage ? view.currentPage.map(InlineEditTarget.currentPage) : nil)
         guard let target else {
-            error = "请选择一页内的文字、批注，或按住 ⇧⌥ 拖出区域。"
+            notify("请先选中一页内的文字、批注，或按住 ⇧⌥ 拖出区域。", symbol: "text.cursor")
             return
         }
         presentation.answer?.stop()
@@ -355,7 +355,17 @@ private struct InlineEditPopover: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(maxHeight: 120)
             }
-            if let error = session.error { Text(error).font(.caption).foregroundStyle(DesignTokens.deletion) }
+            if let error = session.error {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(error).font(.caption).foregroundStyle(DesignTokens.deletion)
+                    if APISettings.isMissingCredentialError(error) {
+                        Button("打开连接设置…") {
+                            (NSApp.delegate as? ApplicationDelegate)?.showSettings()
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.small)
+                    }
+                }
+            }
             HStack {
                 if session.busy {
                     ProgressView().controlSize(.small)

@@ -86,6 +86,10 @@ extension PDFController {
             return
         }
     }
+    func dismissSelectionIfIdle() {
+        guard presentation.answer == nil else { return }
+        presentation.selectedRegion = nil
+    }
     func dismissSelection() {
         if sessionClosed {
             closeInlineAI(focus: false)
@@ -100,6 +104,7 @@ extension PDFController {
 struct SelectionCard: View {
     let region: SelectionRegion, pdf: PDFController, agent: AgentSession
     @State private var question = ""
+    @State private var copiedAnswer = false
     var body: some View {
         if let answer = pdf.presentation.answer {
             VStack(alignment: .leading, spacing: 8) {
@@ -107,10 +112,32 @@ struct SelectionCard: View {
                     IconButton("xmark","关闭") { pdf.dismissSelection() } }
                 if answer.prompt.isEmpty { TextField("输入问题", text: $question).textFieldStyle(.roundedBorder).onSubmit { answer.start(question, agent: agent) } }
                 if !answer.text.isEmpty { ScrollView { MarkdownReply(source: answer.text, onCite: pdf.revealCitation) }.frame(maxHeight: 160) }
-                if let message = answer.error { Text(message).font(.caption).foregroundStyle(.secondary) }
+                if let message = answer.error {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(message).font(.caption).foregroundStyle(.secondary)
+                        if APISettings.isMissingCredentialError(message) {
+                            Button("打开连接设置…") {
+                                (NSApp.delegate as? ApplicationDelegate)?.showSettings()
+                            }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                        }
+                    }
+                }
                 if answer.busy { HStack { ProgressView().controlSize(.small); Button("停止") { answer.stop() }.buttonStyle(.bordered).controlSize(.small) } }
                 else if !answer.text.isEmpty {
                     HStack(spacing: 8) {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(answer.text, forType: .string)
+                            copiedAnswer = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.4))
+                                copiedAnswer = false
+                            }
+                        } label: {
+                            Label(copiedAnswer ? "已复制" : "复制", systemImage: copiedAnswer ? "checkmark" : "doc.on.doc")
+                        }
+                        .buttonStyle(.bordered).controlSize(.small)
                         Button("钉为便签") { pdf.attempt { try answer.pin(in: pdf); pdf.dismissSelection() } }
                             .buttonStyle(.bordered).controlSize(.small)
                         Button("转入助手深聊") { agent.adopt(answer) }

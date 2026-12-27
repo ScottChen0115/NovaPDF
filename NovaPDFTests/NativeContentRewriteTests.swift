@@ -136,11 +136,18 @@ final class NativeContentRewriteTests: XCTestCase {
     }
 
     private func rangeSelection(from startToken: String, to endToken: String, on page: PDFPage) throws -> PDFSelection {
-        let full = try XCTUnwrap(page.string) as NSString
-        let start = full.range(of: startToken)
+        let raw = try XCTUnwrap(page.string)
+        let full = raw as NSString
+        func locate(_ token: String, in range: NSRange) throws -> NSRange {
+            let literal = full.range(of: token, options: [], range: range)
+            if literal.location != NSNotFound { return literal }
+            let regex = try SearchOptions().expression(token)
+            return regex.firstMatch(in: raw, range: range)?.range ?? NSRange(location: NSNotFound, length: 0)
+        }
+        let start = try locate(startToken, in: NSRange(location: 0, length: full.length))
         XCTAssertNotEqual(start.location, NSNotFound, "Missing start token \(startToken) in \(full)")
         let afterStart = NSRange(location: start.location, length: full.length - start.location)
-        let end = full.range(of: endToken, options: [], range: afterStart)
+        let end = try locate(endToken, in: afterStart)
         XCTAssertNotEqual(end.location, NSNotFound, "Missing end token \(endToken) in \(full)")
         let combined = NSRange(location: start.location, length: (end.location + end.length) - start.location)
         return try XCTUnwrap(page.selection(for: combined))

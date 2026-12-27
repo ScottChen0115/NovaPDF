@@ -15,6 +15,18 @@ enum APISettings {
     static func current() throws -> APIConfiguration {
         try APIConfiguration(base: base, model: model, key: KeychainManager.read(base: base), provider: provider, vision: vision)
     }
+    static func isMissingCredentialError(_ message: String?) -> Bool {
+        guard let message, !message.isEmpty else { return false }
+        return message.contains("API 密钥") || message.contains("设置（⌘,）")
+    }
+    static func persist(provider: LLMProviderKind, base: String, model: String, key: String, vision: Bool) throws {
+        _ = try APIConfiguration(base: base, model: model, key: key.isEmpty ? "validation" : key, provider: provider, vision: vision)
+        try KeychainManager.save(key, base: base)
+        UserDefaults.standard.set(provider.rawValue, forKey: "apiProvider")
+        UserDefaults.standard.set(vision, forKey: "apiVision")
+        UserDefaults.standard.set(base, forKey: "apiBase")
+        UserDefaults.standard.set(model, forKey: "apiModel")
+    }
 }
 struct SettingsView: View {
     @AppStorage(ProactiveCopilot.settingsKey) private var proactiveCopilot = true
@@ -72,7 +84,7 @@ struct SettingsView: View {
             }
             Section("主动式副驾") {
                 Toggle("显示主动建议", isOn: $proactiveCopilot)
-                Text("建议只在本机判断。点击或按 Tab 才执行；按 Esc 可在当前工作区停止提示。")
+                Text("建议只在本机判断。点击或按 ⌥Tab 才执行；按 Esc 可在当前工作区停止提示。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("本地知识库与缓存") {
@@ -120,22 +132,32 @@ struct SettingsView: View {
     }
     private func save() {
         do {
-            _ = try APIConfiguration(base: base, model: modelID, key: key.isEmpty ? "validation" : key, provider: provider, vision: vision)
-            // Only a successfully loaded credential can be cleared by erasing its field.
-            if key.isEmpty && loadedKey == nil {
-                loadKey()
-                guard loadedKey != nil else { return }
-            }
-            if key != loadedKey {
-                try KeychainManager.save(key, base: base)
-                loadedKey = key
-            }
-            UserDefaults.standard.set(provider.rawValue, forKey: "apiProvider")
-            UserDefaults.standard.set(vision, forKey: "apiVision")
-            UserDefaults.standard.set(base, forKey: "apiBase")
-            UserDefaults.standard.set(modelID, forKey: "apiModel")
+            try persistIfValid()
             status = "设置已保存。"
         } catch { status = "保存设置失败：\(error.localizedDescription)" }
+    }
+    @discardableResult
+    private func persistIfValid() throws -> Bool {
+        _ = try APIConfiguration(base: base, model: modelID, key: key.isEmpty ? "validation" : key, provider: provider, vision: vision)
+        // Only a successfully loaded credential can be cleared by erasing its field.
+        if key.isEmpty && loadedKey == nil {
+            loadKey()
+            guard loadedKey != nil else { return false }
+        }
+        let changed = key != loadedKey
+            || provider != APISettings.provider
+            || vision != APISettings.vision
+            || base != APISettings.base
+            || modelID != APISettings.model
+        if key != loadedKey {
+            try KeychainManager.save(key, base: base)
+            loadedKey = key
+        }
+        UserDefaults.standard.set(provider.rawValue, forKey: "apiProvider")
+        UserDefaults.standard.set(vision, forKey: "apiVision")
+        UserDefaults.standard.set(base, forKey: "apiBase")
+        UserDefaults.standard.set(modelID, forKey: "apiModel")
+        return changed
     }
     private func test() {
         do {
@@ -151,7 +173,9 @@ struct SettingsView: View {
                     _ = try await DeepSeekService.stream(config: config, history: [.init(role: "user", content: "Reply OK.")],
                                                         thinking: false, tools: nil) { _, _ in }
                     guard testID == id else { return }
-                    status = "连接成功 · \(Int(Date().timeIntervalSince(start) * 1000)) ms"
+                    let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+                    let savedNow = (try? persistIfValid()) ?? false
+                    status = savedNow ? "连接成功并已保存 · \(elapsed) ms" : "连接成功 · \(elapsed) ms"
                 } catch { if testID == id { status = "连接测试失败：\(error.localizedDescription)" } }
             }
         } catch { status = "连接测试失败：\(error.localizedDescription)" }

@@ -295,18 +295,15 @@ extension ReadingView {
                 }
             } else if let type = g.tool.markup {
                 if let selection = currentSelection { _ = try owner.mark(selection, type: type, color: owner.ink) }
-                owner.tool = .pointer
             } else if [.mask, .rectangle].contains(g.tool), r.width >= 2, r.height >= 2 {
                 let fill = g.tool == .mask ? PageRendering.paper(on: g.page, near: r) : nil
                 let a = owner.rectangle(r, fill: fill, stroke: fill == nil ? owner.ink.color : .clear)
                 if fill != nil { a.tag("mask") }
                 owner.add([(g.page, a)], title: g.tool == .mask ? "局部擦除" : "矩形框")
-                owner.tool = .pointer
                 owner.select(a)
             } else if g.tool == .circle, r.width >= 2, r.height >= 2 {
                 let a = InkBuilder.circleAnnotation(rect: r, stroke: owner.ink.color)
                 owner.add([(g.page, a)], title: "椭圆")
-                owner.tool = .pointer
                 owner.select(a)
             } else if g.tool == .redaction, r.width >= 2, r.height >= 2 {
                 // Inspect locally before the new area becomes masked. Only retain a category.
@@ -316,13 +313,11 @@ extension ReadingView {
                 let a = InkBuilder.redactionAnnotation(rect: r)
                 owner.add([(g.page, a)], title: "标记脱敏区域")
                 if let category { owner.copilot.didMarkSensitiveRegion(category) }
-                owner.tool = .pointer
                 owner.select(a)
             } else if [.line, .arrow].contains(g.tool),
                       let a = InkBuilder.lineAnnotation(from: g.start, to: p, color: owner.ink.color,
                                                         arrow: g.tool == .arrow) {
                 owner.add([(g.page, a)], title: g.tool == .arrow ? "箭头" : "直线")
-                owner.tool = .pointer
                 owner.select(a)
             } else if [.pen, .highlighterPen].contains(g.tool), g.points.count > 1 {
                 let isHighlighter = g.tool == .highlighterPen

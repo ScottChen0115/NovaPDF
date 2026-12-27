@@ -6,8 +6,8 @@ import XCTest
 final class OnboardingTests: XCTestCase {
     @MainActor func testHostBuildAndFieldGuideMatchFlagshipEdition() throws {
         let app = Bundle(for: ApplicationDelegate.self)
-        XCTAssertEqual(app.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, "4.0.0")
-        XCTAssertEqual(app.object(forInfoDictionaryKey: "CFBundleVersion") as? String, "20")
+        XCTAssertEqual(app.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, "4.1.0")
+        XCTAssertEqual(app.object(forInfoDictionaryKey: "CFBundleVersion") as? String, "21")
 
         // Round-trip the actual generated PDF, including bookmarks; never open a user document.
         let file = try XCTUnwrap(FieldGuide.make().dataRepresentation())

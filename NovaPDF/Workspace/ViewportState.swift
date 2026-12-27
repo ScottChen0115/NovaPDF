@@ -89,7 +89,7 @@ extension PDFController {
     }
     @objc func viewChanged(_ note: Notification) {
         guard (note.object as? PDFView) === view else { return }
-        if note.name != .PDFViewSelectionChanged, presentation.selectedRegion != nil { dismissSelection() }
+        if note.name != .PDFViewSelectionChanged, presentation.selectedRegion != nil { dismissSelectionIfIdle() }
         if note.name == .PDFViewPageChanged, let preview = presentation.preview, view.currentPage !== preview.page {
             presentation.preview = nil
         }
@@ -102,5 +102,6 @@ extension PDFController {
     func closeFind() {
         showSearch = false
         query = ""
+        project.activeLinkedView?.highlightedSelections = nil
     }
 }

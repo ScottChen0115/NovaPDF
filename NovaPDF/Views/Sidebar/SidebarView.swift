@@ -1,11 +1,42 @@
 import SwiftUI
 import PDFKit
+import UniformTypeIdentifiers
+
+private enum AnnotationFilter: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case markup = "标记"
+    case note = "便签"
+    case redaction = "脱敏"
+    var id: Self { self }
+
+    func matches(_ item: PDFAnnotation) -> Bool {
+        switch self {
+        case .all: true
+        case .markup: item.isMarkup
+        case .note: item.type == "Text" || item.type == "FreeText"
+        case .redaction: item.isRedaction
+        }
+    }
+}
+
+private struct BookmarkEditorDraft: Identifiable {
+    enum Mode {
+        case add(parentPath: [Int]?)
+        case rename(path: [Int])
+    }
+    let id = UUID()
+    let mode: Mode
+    let initialTitle: String
+}
 
 struct SidebarView: View {
     @Bindable var pdf: PDFController
     @State private var prefetch = ThumbnailPrefetch()
     @State private var dragScope = UUID().uuidString
     @State private var openHovered = false
+    @State private var bookmarkDraft: BookmarkEditorDraft?
+    @State private var annotationFilter = AnnotationFilter.all
+    @State private var annotationQuery = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Picker("侧边栏", selection: $pdf.sidebar) {
@@ -15,27 +46,42 @@ struct SidebarView: View {
             HStack(spacing: 6) {
                 Text(pdf.sidebar.rawValue).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.primary.opacity(0.88))
                 Spacer()
-                if pdf.sidebar == .project || !pdf.isPrimaryDocumentActive {
+                if pdf.sidebar == .project {
                     IconButton("plus", "添加关联 PDF") { pdf.chooseProjectDocuments() }
                 } else if pdf.sidebar == .pages {
                     Button { pdf.sheet = .goToPage } label: {
-                        Text("\(pdf.pageNumber) / \(pdf.count)")
+                        Text("\(pdf.activeDisplayPageNumber) / \(pdf.activeDisplayPageCount)")
                             .font(.system(size: 10.5, weight: .medium, design: .monospaced)).monospacedDigit()
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 7).padding(.vertical, 2.5)
                             .background(DesignTokens.surfaceSubtle, in: Capsule())
                             .overlay(Capsule().stroke(DesignTokens.borderSubtle, lineWidth: 0.5))
                     }.buttonStyle(.plain).help("前往页面（⌥⌘G）")
-                } else if pdf.sidebar == .outline, pdf.document.allowsDocumentAssembly {
-                    IconButton("plus", "将当前页添加为书签") {
-                        pdf.attempt { try pdf.addBookmark(title: "第 \(pdf.pageNumber) 页") }
+                } else if pdf.sidebar == .outline, pdf.isPrimaryDocumentActive, pdf.document.allowsDocumentAssembly {
+                    IconButton("plus", "将当前页添加为书签…") {
+                        bookmarkDraft = BookmarkEditorDraft(mode: .add(parentPath: nil), initialTitle: pdf.suggestedBookmarkTitle())
                     }
+                } else if pdf.sidebar == .annotations, pdf.isPrimaryDocumentActive {
+                    IconButton("square.and.arrow.up", "导出批注笔记 (.md)") { exportAnnotations() }
+                        .disabled(pdf.session.annotations.sections.isEmpty)
                 }
             }.padding(.horizontal, 14).padding(.vertical, 9)
-            if !pdf.isPrimaryDocumentActive {
-                projectFiles
+            if let linked = pdf.project.activeDocument {
+                switch pdf.sidebar {
+                case .pages: linkedThumbnails(linked)
+                case .outline: linkedOutlineView(linked)
+                case .annotations:
+                    VStack(spacing: 12) {
+                        empty("关联文档为只读视图", symbol: "lock")
+                        Button("切回主文档查看批注") { pdf.switchProjectTab(nil) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                case .project: projectFiles
+                }
             } else { switch pdf.sidebar {
-            case .pages: thumbnails
+            case .pages:
+                if pdf.isLocked { empty("解锁文档后查看页面", symbol: "lock") }
+                else { thumbnails }
             case .outline:
                 if pdf.outline.isEmpty { empty("暂无目录书签", symbol: "list.bullet.indent") }
                 else {
@@ -43,8 +89,29 @@ struct SidebarView: View {
                         Button {
                             if let page = entry.page { pdf.jump(page) }
                         } label: {
-                            Text(entry.title).font(.system(size: 12.5)).lineLimit(2)
-                        }.buttonStyle(.plain)
+                            HStack(spacing: 6) {
+                                Text(entry.title).font(.system(size: 12.5)).lineLimit(2)
+                                Spacer(minLength: 4)
+                                if let page = entry.page, let n = pdf.number(of: page) {
+                                    Text("\(n)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            if pdf.document.allowsDocumentAssembly {
+                                Button("重命名书签…") {
+                                    bookmarkDraft = BookmarkEditorDraft(mode: .rename(path: entry.path), initialTitle: entry.title)
+                                }
+                                Button("添加子书签…") {
+                                    bookmarkDraft = BookmarkEditorDraft(mode: .add(parentPath: entry.path), initialTitle: pdf.suggestedBookmarkTitle())
+                                }
+                                Divider()
+                                Button("删除书签", role: .destructive) {
+                                    pdf.attempt { try pdf.removeBookmark(path: entry.path) }
+                                }
+                            }
+                        }
                     }.listStyle(.sidebar)
                 }
             case .annotations: annotations
@@ -67,7 +134,74 @@ struct SidebarView: View {
             .onHover { openHovered = $0 }
             .animation(.easeOut(duration: 0.12), value: openHovered)
             .help("打开文件（⌘O）")
-        }.background(.ultraThinMaterial)
+        }
+        .background(.ultraThinMaterial)
+        .sheet(item: $bookmarkDraft) { draft in
+            BookmarkEditorSheet(draft: draft, pdf: pdf)
+        }
+    }
+
+    private func linkedThumbnails(_ source: ProjectDocument) -> some View {
+        let current = pdf.project.pageNumber(for: source.id)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    ForEach(0..<source.pageCount, id: \.self) { index in
+                        let n = index + 1
+                        let selected = current == n
+                        Button { _ = pdf.project.navigate(to: source.id, pageNumber: n) } label: {
+                            VStack(spacing: 7) {
+                                LinkedThumbnail(project: pdf.project, source: source, pageIndex: index, selected: selected)
+                                Text("\(n)")
+                                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(selected ? .white : .secondary)
+                                    .padding(.horizontal, selected ? 8 : 5).padding(.vertical, 1.5)
+                                    .background(selected ? DesignTokens.accentPrimary : .clear, in: Capsule())
+                            }.frame(maxWidth: .infinity).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel("关联文档第 \(n) 页").id(n)
+                    }
+                }.padding(.vertical, 10)
+            }.onChange(of: current) { _, page in
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(page, anchor: .center) }
+            }
+        }
+    }
+
+    private func linkedOutlineView(_ source: ProjectDocument) -> some View {
+        Group {
+            if pdf.project.activeLinkedOutline.isEmpty {
+                empty("此关联文档暂无目录", symbol: "list.bullet.indent")
+            } else {
+                List(pdf.project.activeLinkedOutline, children: \.children) { entry in
+                    Button {
+                        if let pageNum = entry.pageNumber {
+                            _ = pdf.project.navigate(to: source.id, pageNumber: pageNum)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(entry.title).font(.system(size: 12.5)).lineLimit(2)
+                            Spacer(minLength: 4)
+                            if let pageNum = entry.pageNumber {
+                                Text("\(pageNum)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                            }
+                        }
+                    }.buttonStyle(.plain)
+                }.listStyle(.sidebar)
+            }
+        }
+    }
+
+    private func exportAnnotations() {
+        let content = pdf.exportAnnotationsMarkdown()
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        panel.nameFieldStringValue = (pdf.name as NSString).deletingPathExtension + " 批注笔记.md"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        pdf.attempt {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            pdf.notify("已导出批注笔记", symbol: "checkmark.circle")
+        }
     }
     private var projectFiles: some View {
         ScrollView {
@@ -168,13 +302,55 @@ struct SidebarView: View {
     }
     private var annotations: some View {
         let registry = pdf.session.annotations
-        let sections = registry.sections
-        return Group {
-            if sections.isEmpty { empty("暂无批注", symbol: "text.bubble") }
-            else {
+        let needle = annotationQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered: [(page: PDFPage, rows: [PDFAnnotation])] = registry.sections.compactMap { section in
+            let kept = section.rows.filter { item in
+                guard annotationFilter.matches(item) else { return false }
+                guard !needle.isEmpty else { return true }
+                let text = [item.caption, item.contents, item.popup?.contents,
+                            section.page.selection(for: item.bounds)?.string]
+                    .compactMap { $0 }.joined(separator: " ")
+                return text.localizedCaseInsensitiveContains(needle)
+            }
+            return kept.isEmpty ? nil : (section.page, kept)
+        }
+        return VStack(spacing: 8) {
+            if !registry.sections.isEmpty {
+                VStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        ForEach(AnnotationFilter.allCases) { choice in
+                            Button(choice.rawValue) { annotationFilter = choice }
+                                .font(.system(size: 10.5, weight: annotationFilter == choice ? .semibold : .regular))
+                                .foregroundStyle(annotationFilter == choice ? DesignTokens.accentPrimary : .secondary)
+                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(annotationFilter == choice ? DesignTokens.accentSoft : DesignTokens.surfaceSubtle,
+                                            in: Capsule())
+                                .buttonStyle(.plain)
+                        }
+                    }
+                    HStack(spacing: 5) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        TextField("筛选批注…", text: $annotationQuery)
+                            .font(.system(size: 11.5)).textFieldStyle(.plain)
+                        if !annotationQuery.isEmpty {
+                            Button { annotationQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 7).padding(.vertical, 4)
+                    .background(DesignTokens.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .padding(.horizontal, 10)
+            }
+            if registry.sections.isEmpty {
+                empty("暂无批注", symbol: "text.bubble")
+            } else if filtered.isEmpty {
+                empty("无匹配的批注", symbol: "line.3.horizontal.decrease.circle")
+            } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(sections) { section in
+                        ForEach(Array(filtered.enumerated()), id: \.offset) { _, section in
                             let n = pdf.number(of: section.page) ?? 1
                             Text("第 \(n) 页")
                                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
@@ -293,4 +469,92 @@ struct ThumbnailFrame {
     var id: UUID?
     var pixels: NSImage?
     func image(for pageID: UUID) -> NSImage? { id == pageID ? pixels : nil }
+}
+
+private struct LinkedThumbnail: View {
+    let project: ProjectContext
+    let source: ProjectDocument
+    let pageIndex: Int
+    let selected: Bool
+    @State private var image: NSImage?
+    @State private var hovered = false
+
+    var body: some View {
+        Group {
+            if let display = project.cachedLinkedThumbnail(source: source, pageIndex: pageIndex) ?? image {
+                Image(nsImage: display).resizable().aspectRatio(contentMode: .fit)
+            } else {
+                Rectangle().fill(.white)
+            }
+        }
+        .frame(width: 114, height: 140)
+        .background(.white)
+        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .stroke(Color.black.opacity(0.08), lineWidth: 0.5)
+        )
+        .shadow(color: .black.opacity(hovered || selected ? 0.18 : 0.11), radius: hovered || selected ? 7 : 4, y: 2)
+        .padding(3)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(selected ? DesignTokens.accentPrimary : (hovered ? DesignTokens.borderStrong : .clear),
+                        lineWidth: selected ? 2 : 1)
+        )
+        .onHover { hovered = $0 }
+        .animation(.easeOut(duration: 0.14), value: hovered)
+        .task(id: "\(source.id.uuidString)-\(pageIndex)") {
+            let rendered = await project.linkedThumbnail(source: source, pageIndex: pageIndex)
+            guard !Task.isCancelled else { return }
+            if let rendered { image = rendered }
+        }
+    }
+}
+
+private struct BookmarkEditorSheet: View {
+    let draft: BookmarkEditorDraft
+    let pdf: PDFController
+    @State private var title = ""
+    @Environment(\.dismiss) private var dismiss
+
+    private var heading: String {
+        switch draft.mode {
+        case .add(nil): "添加书签（第 \(pdf.pageNumber) 页）"
+        case .add: "添加子书签（第 \(pdf.pageNumber) 页）"
+        case .rename: "重命名书签"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(heading).font(.title3.bold())
+            TextField("输入书签标题", text: $title)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { commit() }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存") { commit() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(22).frame(width: 340)
+        .onAppear { title = draft.initialTitle }
+    }
+
+    private func commit() {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        pdf.attempt {
+            switch draft.mode {
+            case let .add(parentPath):
+                try pdf.addBookmark(title: trimmed, parentPath: parentPath)
+            case let .rename(path):
+                try pdf.renameBookmark(path: path, to: trimmed)
+            }
+        }
+        dismiss()
+    }
 }

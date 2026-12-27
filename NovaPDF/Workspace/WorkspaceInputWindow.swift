@@ -32,11 +32,12 @@ import PDFKit
         if !pdf.canPerformPrimaryActions, event.type == .keyDown, !hasComposition,
            let key = event.charactersIgnoringModifiers?.lowercased(),
            event.modifierFlags.contains(.command),
-           ["z", "s", "p", "f", "g"].contains(key),
-           !(key == "p" && event.modifierFlags.contains(.shift)),
+           ["z", "s"].contains(key),
            !(key == "z" && (firstResponder as? NSTextView)?.undoManager != nil
              && (firstResponder as? NSTextView)?.undoManager !== pdf.undo) {
-            if key != "z" { pdf.error = "关联 PDF 为只读；请切回主文档，或在独立窗口打开这份 PDF。" }
+            if key != "z" {
+                pdf.notify("关联 PDF 为只读；切回主文档可保存或编辑。", symbol: "lock", warning: true, action: .switchToPrimary)
+            }
             return
         }
         let isPointerEvent = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown].contains(event.type)
@@ -130,7 +131,7 @@ import PDFKit
             }
         }
         if event.type == .keyDown, event.keyCode == 48, !hasComposition, !event.isARepeat,
-           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]) == .option,
            pdf.canvasCopilotSuggestion != nil,
            let focused = firstResponder as? NSView, !(focused is NSText),
            focused === pdf.view || focused.isDescendant(of: pdf.view) {
@@ -141,7 +142,7 @@ import PDFKit
         if let shortcut = resolveInlineShortcut(event),
            performInlineShortcut(shortcut, pdf: pdf) { return }
         if event.type == .keyDown, routeCanvasKey(event, pdf: pdf) { return }
-        if [.scrollWheel, .magnify].contains(event.type), canvas(at: event.locationInWindow, pdf: pdf) != nil { pdf.dismissSelection() }
+        if [.scrollWheel, .magnify].contains(event.type), canvas(at: event.locationInWindow, pdf: pdf) != nil { pdf.dismissSelectionIfIdle() }
         super.sendEvent(event)
         // Some PDFKit views run a tracking loop inside mouseDown and consume mouseUp.
         if event.type == .leftMouseUp || (event.type == .leftMouseDown && NSEvent.pressedMouseButtons & 1 == 0),

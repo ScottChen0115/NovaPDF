@@ -5,16 +5,16 @@ enum CanvasTool: String {
     case pointer, original, text, rectangle, circle, line, arrow, pen, highlighterPen, mask, redaction, eraser, note, highlight, underline, strike
     var hint: String? {
         switch self {
-        case .original: "点按编辑文字行，双击或按住 ⌥ 点按编辑整段"
+        case .original: "单击改单行 · 双击或 ⌥+单击整段重排（⌘↩ 确认）"
         case .text: "点按页面以添加文字"
-        case .rectangle, .circle, .mask: "在页面拖出图形"
-        case .redaction: "拖出需要真脱敏擦除的区域"
-        case .line, .arrow: "按住并拖动以绘制线条"
+        case .rectangle, .circle, .mask: "连续拖出图形 · 按 Esc 或 V 返回指针"
+        case .redaction: "连续拖出待脱敏区域 · 按 Esc 或 V 返回指针"
+        case .line, .arrow: "连续拖动绘制线条 · 按 Esc 或 V 返回指针"
         case .pen: "按住并拖动以绘制平滑笔迹"
         case .highlighterPen: "按住并拖动以绘制荧光马克笔"
         case .eraser: "点按或拖过批注即可擦除"
         case .note: "点按页面以放置便签"
-        case .highlight, .underline, .strike: "拖选需要标记的文字"
+        case .highlight, .underline, .strike: "连续拖选标记文字 · 按 Esc 或 V 返回指针"
         case .pointer: nil
         }
     }

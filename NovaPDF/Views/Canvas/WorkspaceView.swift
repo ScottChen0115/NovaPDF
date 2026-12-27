@@ -35,7 +35,10 @@ struct WorkspaceView: View {
                                     projectPrimaryViewport
                                     LinkedDocumentViewport(source: linked,
                                         navigation: pdf.project.navigation.flatMap { $0.pane == .secondary ? $0 : nil },
-                                        project: pdf.project, closeSplit: { pdf.project.showInSecondary(nil) })
+                                        project: pdf.project,
+                                        theme: pdf.presentation.theme,
+                                        isPrimaryPane: false,
+                                        closeSplit: { pdf.project.showInSecondary(nil) })
                                 }
                             } else if let secondary = pdf.secondary, pdf.isPrimaryDocumentActive {
                                 if pdf.presentation.splitAxis == .horizontal {
@@ -43,6 +46,14 @@ struct WorkspaceView: View {
                                 } else { VSplitView { viewport(pdf.primary); viewport(secondary) } }
                             } else { projectPrimaryViewport }
                         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay(alignment: .top) {
+                            if let toast = pdf.toast {
+                                WorkspaceToastBanner(toast: toast, pdf: pdf)
+                                    .padding(.top, 12)
+                                    .transition(.move(edge: .top).combined(with: .opacity))
+                            }
+                        }
+                        .animation(.easeOut(duration: 0.18), value: pdf.toast)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     if pdf.inspectorVisible {
                         Color.clear.frame(width: divider).overlay {
@@ -92,7 +103,12 @@ struct WorkspaceView: View {
         if let linked = pdf.project.activeDocument {
             LinkedDocumentViewport(source: linked,
                 navigation: pdf.project.navigation.flatMap { $0.pane == .main ? $0 : nil },
-                project: pdf.project)
+                project: pdf.project,
+                theme: pdf.presentation.theme,
+                isPrimaryPane: true)
+            .overlay(alignment: .topTrailing) {
+                if pdf.showSearch { FindPanel(pdf: pdf).padding(12) }
+            }
         } else {
             viewport(pdf.primary)
         }
@@ -315,6 +331,42 @@ struct CanvasParagraphNotice: View {
         .padding(.horizontal, compact ? 8 : 12).padding(.vertical, compact ? 3 : 7)
         .modifier(StudioFloatingSurface(cornerRadius: 13))
         .help(notice).accessibilityLabel(notice).accessibilityHint("关闭段落提示")
+    }
+}
+
+private struct WorkspaceToastBanner: View {
+    let toast: WorkspaceToast
+    let pdf: PDFController
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: toast.symbol)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(toast.isWarning ? DesignTokens.warning : DesignTokens.accentPrimary)
+            Text(toast.message)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+            if let action = toast.action {
+                Button(action.title) {
+                    pdf.dismissToast()
+                    switch action {
+                    case .openSettings:
+                        (NSApp.delegate as? ApplicationDelegate)?.showSettings()
+                    case .switchToPrimary:
+                        pdf.switchProjectTab(nil)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            Button { pdf.dismissToast() } label: {
+                Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            }.buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .modifier(StudioFloatingSurface(cornerRadius: 13))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(toast.message)
     }
 }
 

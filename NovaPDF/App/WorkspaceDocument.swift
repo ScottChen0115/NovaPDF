@@ -171,10 +171,18 @@ final class WorkspaceDocument: NSDocument {
         if redo { pdf.undo.redo() } else { pdf.undo.undo() }
     }
     @objc func savePrimaryPDF(_ sender: Any?) {
-        pdf.attempt { try pdf.requirePrimaryDocument(); (document as? NSDocument)?.save(sender) }
+        guard pdf.canPerformPrimaryActions else {
+            pdf.notify("关联 PDF 为只读；切回主文档可保存。", symbol: "lock", warning: true, action: .switchToPrimary)
+            return
+        }
+        (document as? NSDocument)?.save(sender)
     }
     @objc func savePrimaryPDFAs(_ sender: Any?) {
-        pdf.attempt { try pdf.requirePrimaryDocument(); (document as? NSDocument)?.saveAs(sender) }
+        guard pdf.canPerformPrimaryActions else {
+            pdf.notify("关联 PDF 为只读；切回主文档可另存为。", symbol: "lock", warning: true, action: .switchToPrimary)
+            return
+        }
+        (document as? NSDocument)?.saveAs(sender)
     }
     @objc func showCommandPalette(_ sender: Any?) { _ = route(.palette) }
     @objc func showSmartEdit(_ sender: Any?) { _ = route(.smart) }
@@ -184,12 +192,21 @@ final class WorkspaceDocument: NSDocument {
     @objc func acceptAllSuggestedEdits(_ sender: Any?) { _ = route(.acceptAll) }
     @objc func comparePDFs(_ sender: Any?) { pdf.beginComparison() }
     @objc func splitPDF(_ sender: Any?) { pdf.toggleSplit() }
-    @objc func nextPDFMatch(_ sender: Any?) { if pdf.canPerformPrimaryActions { pdf.nextMatch(1) } }
-    @objc func previousPDFMatch(_ sender: Any?) { if pdf.canPerformPrimaryActions { pdf.nextMatch(-1) } }
+    @objc func nextPDFMatch(_ sender: Any?) { pdf.nextMatch(1) }
+    @objc func previousPDFMatch(_ sender: Any?) { pdf.nextMatch(-1) }
     @objc func changePaperTheme(_ sender: NSMenuItem) {
         if let theme = PaperTheme(rawValue: sender.title) { pdf.presentation.theme = theme }
     }
     @objc func performZoom(_ sender: NSMenuItem) {
+        if !pdf.isPrimaryDocumentActive, let linked = pdf.project.activeLinkedView {
+            switch sender.keyEquivalent {
+            case "+": linked.zoomIn(nil)
+            case "-": linked.zoomOut(nil)
+            case "0": linked.autoScales = false; linked.scaleFactor = 1
+            default: linked.autoScales = true
+            }
+            return
+        }
         guard pdf.canPerformPrimaryActions else { return }
         switch sender.keyEquivalent {
         case "+": pdf.view.zoomIn(nil)
@@ -205,13 +222,23 @@ final class WorkspaceDocument: NSDocument {
         pdf.attempt { try pdf.requirePrimaryDocument(); pdf.view.finishInline(); pdf.exportFlattened() }
     }
     @objc func printPDF(_ sender: Any?) {
+        if !pdf.isPrimaryDocumentActive, let linked = pdf.project.activeLinkedView {
+            linked.print(with: NSPrintInfo.shared, autoRotate: true)
+            return
+        }
         pdf.attempt { try pdf.requirePrimaryDocument(); pdf.view.finishInline(); pdf.view.print(with: NSPrintInfo.shared, autoRotate: true) }
     }
     @objc func openBatchOCR(_ sender: Any?) { if pdf.canPerformPrimaryActions { pdf.sheet = .batchOCR } }
-    @objc func findInPDF(_ sender: Any?) { if pdf.canPerformPrimaryActions { pdf.openFind() } }
-    @objc func goBackInPDF(_ sender: Any?) { if pdf.canPerformPrimaryActions, !route(.previous) { pdf.view.goBack(sender) } }
-    @objc func goForwardInPDF(_ sender: Any?) { if pdf.canPerformPrimaryActions, !route(.next) { pdf.view.goForward(sender) } }
-    @objc func goToPageInPDF(_ sender: Any?) { if pdf.canPerformPrimaryActions { pdf.sheet = .goToPage } }
+    @objc func findInPDF(_ sender: Any?) { pdf.openFind() }
+    @objc func goBackInPDF(_ sender: Any?) {
+        if !pdf.isPrimaryDocumentActive { pdf.project.activeLinkedView?.goBack(sender); return }
+        if pdf.canPerformPrimaryActions, !route(.previous) { pdf.view.goBack(sender) }
+    }
+    @objc func goForwardInPDF(_ sender: Any?) {
+        if !pdf.isPrimaryDocumentActive { pdf.project.activeLinkedView?.goForward(sender); return }
+        if pdf.canPerformPrimaryActions, !route(.next) { pdf.view.goForward(sender) }
+    }
+    @objc func goToPageInPDF(_ sender: Any?) { pdf.sheet = .goToPage }
     @objc func toggleSidebarPanel(_ sender: Any?) { pdf.togglePanel(assistant: false) }
     @objc func toggleAgent(_ sender: Any?) { pdf.togglePanel(assistant: true) }
 }

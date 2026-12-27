@@ -263,11 +263,12 @@ private struct GoToPageSheet: View {
     let pdf: PDFController
     @State private var target = 1
     @Environment(\.dismiss) private var dismiss
+    private var total: Int { max(1, pdf.activeDisplayPageCount) }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("前往页面").font(.title3.bold())
             HStack {
-                Text("页码（1 – \(pdf.count)）")
+                Text("页码（1 – \(total)）")
                 TextField("页码", value: $target, format: .number)
                     .textFieldStyle(.roundedBorder).frame(width: 72)
                     .onSubmit { jump() }
@@ -277,15 +278,15 @@ private struct GoToPageSheet: View {
                 Button("取消") { dismiss() }
                 Button("前往") { jump() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!(1...max(1, pdf.count)).contains(target))
+                    .disabled(!(1...total).contains(target))
             }
         }
         .padding(24).frame(width: 300)
-        .onAppear { target = pdf.pageNumber }
+        .onAppear { target = pdf.activeDisplayPageNumber }
     }
     private func jump() {
-        guard (1...pdf.count).contains(target), let page = try? pdf.page(target) else { return }
-        pdf.jump(page)
+        guard (1...total).contains(target) else { return }
+        pdf.jumpToDisplayPage(target)
         dismiss()
     }
 }

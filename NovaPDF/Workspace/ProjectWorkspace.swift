@@ -4,6 +4,27 @@ import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct LinkedOutlineEntry: Identifiable, Sendable {
+    let id = UUID()
+    let title: String
+    let pageNumber: Int?
+    let children: [LinkedOutlineEntry]?
+
+    static func build(from root: PDFOutline?, in document: PDFDocument) -> [Self] {
+        guard let root else { return [] }
+        func read(_ node: PDFOutline) -> Self {
+            let dest = node.destination ?? (node.action as? PDFActionGoTo)?.destination
+            let pageNum: Int? = dest?.page.flatMap { page in
+                let idx = document.index(for: page)
+                return idx == NSNotFound ? nil : idx + 1
+            }
+            let kids = (0..<node.numberOfChildren).compactMap { node.child(at: $0) }.map(read)
+            return Self(title: node.label ?? "未命名章节", pageNumber: pageNum, children: kids.isEmpty ? nil : kids)
+        }
+        return (0..<root.numberOfChildren).compactMap { root.child(at: $0) }.map(read)
+    }
+}
+
 struct ProjectDocument: Identifiable, Sendable {
     let id: UUID
     let displayName: String
@@ -38,6 +59,15 @@ struct ProjectDocument: Identifiable, Sendable {
     private(set) var secondaryDocumentID: UUID?
     private(set) var navigation: Navigation?
     private(set) var loadingCount = 0
+    private(set) var activeLinkedOutline: [LinkedOutlineEntry] = []
+    @ObservationIgnored weak var activeLinkedView: LinkedPDFView?
+    @ObservationIgnored weak var secondaryLinkedView: LinkedPDFView?
+    @ObservationIgnored let linkedThumbnailWorker = PageWorker()
+    @ObservationIgnored private let linkedThumbnailCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 100
+        return cache
+    }()
     @ObservationIgnored private var pendingURLs = Set<URL>()
     @ObservationIgnored private var closed = false
 
@@ -69,6 +99,25 @@ struct ProjectDocument: Identifiable, Sendable {
         guard let source = document(id), (1...source.pageCount).contains(number),
               number != lastPages[id, default: 1] else { return }
         lastPages[id] = number
+    }
+    func updateActiveOutline(_ entries: [LinkedOutlineEntry], for id: UUID) {
+        guard activeDocumentID == id else { return }
+        activeLinkedOutline = entries
+    }
+    func applyTheme(_ theme: PaperTheme) {
+        activeLinkedView?.applyTheme(theme)
+        secondaryLinkedView?.applyTheme(theme)
+    }
+    func cachedLinkedThumbnail(source: ProjectDocument, pageIndex: Int) -> NSImage? {
+        linkedThumbnailCache.object(forKey: "\(source.id.uuidString)-\(pageIndex)" as NSString)
+    }
+    func linkedThumbnail(source: ProjectDocument, pageIndex: Int) async -> NSImage? {
+        let key = "\(source.id.uuidString)-\(pageIndex)" as NSString
+        if let cached = linkedThumbnailCache.object(forKey: key) { return cached }
+        guard let cg = await linkedThumbnailWorker.thumbnail(.file(source.lease, pageIndex)) else { return nil }
+        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        linkedThumbnailCache.setObject(image, forKey: key)
+        return image
     }
 
     @discardableResult func attach(_ suppliedURL: URL) async throws -> ProjectDocument {
@@ -154,6 +203,7 @@ struct ProjectDocument: Identifiable, Sendable {
         willSwitchTab?(id)
         if id != nil, secondaryDocumentID == id { secondaryDocumentID = nil }
         activeDocumentID = id
+        activeLinkedOutline = []
         didSwitchTab?(id)
     }
 
@@ -186,6 +236,10 @@ struct ProjectDocument: Identifiable, Sendable {
         didClose?()
         attachedDocuments.removeAll()
         lastPages.removeAll()
+        activeLinkedOutline = []
+        activeLinkedView = nil
+        secondaryLinkedView = nil
+        linkedThumbnailCache.removeAllObjects()
         activeDocumentID = nil
         secondaryDocumentID = nil
         navigation = nil
@@ -299,6 +353,8 @@ struct LinkedDocumentViewport: View {
     let source: ProjectDocument
     let navigation: ProjectContext.Navigation?
     let project: ProjectContext
+    var theme: PaperTheme = .crisp
+    var isPrimaryPane: Bool = true
     var closeSplit: (() -> Void)? = nil
 
     var body: some View {
@@ -311,7 +367,7 @@ struct LinkedDocumentViewport: View {
                 if let closeSplit { IconButton("xmark", "关闭关联分屏", action: closeSplit) }
             }.font(.caption)
                 .padding(.horizontal, 10).padding(.vertical, 6).background(.thinMaterial)
-            LinkedPDFCanvas(source: source, navigation: navigation, project: project)
+            LinkedPDFCanvas(source: source, navigation: navigation, project: project, theme: theme, isPrimaryPane: isPrimaryPane)
         }
         .accessibilityLabel("只读关联 PDF")
     }
@@ -321,11 +377,22 @@ private struct LinkedPDFCanvas: NSViewRepresentable {
     let source: ProjectDocument
     let navigation: ProjectContext.Navigation?
     let project: ProjectContext
+    let theme: PaperTheme
+    let isPrimaryPane: Bool
 
     private func configure(_ view: LinkedPDFView) {
         let id = source.id
+        if isPrimaryPane { project.activeLinkedView = view }
+        else { project.secondaryLinkedView = view }
         view.reportPage = { [weak project] page in project?.rememberPage(page, for: id) }
-        if view.sourceID != id { view.open(source, startingAt: project.pageNumber(for: id)) }
+        view.reportOutline = { [weak project] outline in
+            if isPrimaryPane { project?.updateActiveOutline(outline, for: id) }
+        }
+        if view.sourceID != id {
+            view.open(source, startingAt: project.pageNumber(for: id), theme: theme)
+        } else {
+            view.applyTheme(theme)
+        }
     }
 
     func makeNSView(context: Context) -> LinkedPDFView {
@@ -346,27 +413,135 @@ private struct LinkedPDFCanvas: NSViewRepresentable {
 
 @MainActor final class LinkedPDFView: PDFView {
     private(set) var sourceID: UUID?
+    private var sourceLease: SnapshotLease?
     private var appliedNavigation: UUID?
     private var pulse: Task<Void, Never>?
     var reportPage: ((Int) -> Void)?
+    var reportOutline: (([LinkedOutlineEntry]) -> Void)?
     private let noEditUndoManager = UndoManager()
     override var undoManager: UndoManager? { noEditUndoManager }
 
-    func open(_ source: ProjectDocument, startingAt number: Int = 1) {
+    private let themeSurface = ThemeSurface()
+    private let themeWorker = PageWorker()
+    private var activeTheme = PaperTheme.crisp
+    private var themeJobs = [ViewportTheme.Key: Task<Void, Never>]()
+    private var themeFrames = [ViewportTheme.Key: ThemeFrame]()
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        guard window != nil else { return }
+        themeSurface.wantsLayer = true
+        if themeSurface.superview == nil {
+            if let scroll = documentView?.enclosingScrollView {
+                addSubview(themeSurface, positioned: .above, relativeTo: scroll)
+            } else {
+                addSubview(themeSurface)
+            }
+        }
+        themeSurface.frame = bounds
+        themeSurface.autoresizingMask = [.width, .height]
+        if let clip = documentView?.enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(scheduleTheme), name: NSView.boundsDidChangeNotification, object: clip)
+        }
+        scheduleTheme()
+    }
+
+    override func layout() {
+        super.layout()
+        themeSurface.frame = bounds
+        scheduleTheme()
+    }
+
+    func open(_ source: ProjectDocument, startingAt number: Int = 1, theme: PaperTheme = .crisp) {
         reset()
         sourceID = source.id
-        document = PDFDocument(url: source.lease.url)
+        sourceLease = source.lease
+        activeTheme = theme
+        let doc = PDFDocument(url: source.lease.url)
+        document = doc
+        backgroundColor = DesignTokens.canvasDesk(theme)
         displayMode = .singlePageContinuous
         displayDirection = .vertical
         displayBox = .cropBox
         autoScales = true
-        if let page = document?.page(at: number - 1) { go(to: page) }
+        if let page = doc?.page(at: number - 1) { go(to: page) }
+        if let doc {
+            let entries = LinkedOutlineEntry.build(from: doc.outlineRoot, in: doc)
+            Task { @MainActor [weak self] in
+                guard let self, self.sourceID == source.id else { return }
+                self.reportOutline?(entries)
+            }
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(pageDidChange),
             name: .PDFViewPageChanged, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(scheduleTheme),
+            name: .PDFViewScaleChanged, object: self)
         documentView?.needsDisplay = true
+        scheduleTheme()
+    }
+
+    func applyTheme(_ theme: PaperTheme) {
+        let desk = DesignTokens.canvasDesk(theme)
+        if backgroundColor != desk { backgroundColor = desk }
+        guard activeTheme != theme else { return }
+        activeTheme = theme
+        resetTheme()
+        scheduleTheme()
+    }
+
+    @objc private func scheduleTheme() {
+        guard activeTheme != .crisp else {
+            resetTheme()
+            return
+        }
+        guard window != nil, bounds.width > 16, bounds.height > 16,
+              let sourceID, let sourceLease, let doc = document else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let backing = window?.backingScaleFactor ?? 2
+        let scaleUnits = min(6, max(2, Int(ceil(scaleFactor * backing * 2))))
+        let pages = visiblePages.isEmpty ? [currentPage ?? doc.page(at: 0)].compactMap { $0 } : visiblePages
+        var visible = Set<ViewportTheme.Key>()
+        for page in pages {
+            let index = doc.index(for: page)
+            guard index != NSNotFound else { continue }
+            let key = ViewportTheme.Key(id: sourceID, revision: index, theme: activeTheme,
+                                        scale: scaleUnits, forced: false, tile: nil)
+            visible.insert(key)
+            if let image = themeFrames[key]?.pixels {
+                let rect = convert(page.bounds(for: .cropBox), from: page)
+                themeSurface.place(image, key: key, rect: themeSurface.convert(rect, from: self))
+            } else if themeFrames[key] == nil, themeJobs[key] == nil {
+                let theme = activeTheme
+                let lease = sourceLease
+                themeJobs[key] = Task { [weak self, themeWorker] in
+                    let frame = await themeWorker.themed(.file(lease, index), theme: theme,
+                                                         scale: CGFloat(scaleUnits) / 2, force: false)
+                    guard let self, !Task.isCancelled else { return }
+                    self.themeJobs[key] = nil
+                    self.themeFrames[key] = frame ?? ThemeFrame(pixels: nil, complex: true)
+                    self.scheduleTheme()
+                }
+            }
+        }
+        for key in themeJobs.keys where !visible.contains(key) { themeJobs.removeValue(forKey: key)?.cancel() }
+        themeSurface.keep(visible)
+        themeFrames = themeFrames.filter { visible.contains($0.key) }
+    }
+
+    private func resetTheme() {
+        for task in themeJobs.values { task.cancel() }
+        themeJobs.removeAll()
+        themeFrames.removeAll()
+        themeSurface.keep([])
     }
 
     @objc private func pageDidChange() {
+        scheduleTheme()
         guard let id = sourceID, let page = currentPage, let doc = document else { return }
         let number = doc.index(for: page)
         guard number != NSNotFound else { return }
@@ -378,11 +553,14 @@ private struct LinkedPDFCanvas: NSViewRepresentable {
 
     func reset() {
         NotificationCenter.default.removeObserver(self, name: .PDFViewPageChanged, object: self)
+        NotificationCenter.default.removeObserver(self, name: .PDFViewScaleChanged, object: self)
+        resetTheme()
         pulse?.cancel()
         pulse = nil
         highlightedSelections = nil
         document = nil
         sourceID = nil
+        sourceLease = nil
         appliedNavigation = nil
     }
 

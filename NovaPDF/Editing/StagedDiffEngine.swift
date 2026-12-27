@@ -83,6 +83,9 @@ final class StagedDiffStore {
     func acceptCurrent(in pdf: PDFController) throws {
         guard let hunk = activeHunk else { return }
         try validate(in: pdf)
+        if let targetPage = try? pdf.page(hunk.pageNumber), !pdf.view.visiblePages.contains(targetPage) {
+            pdf.jump(targetPage, rect: hunk.anchorRect.isEmpty ? nil : hunk.anchorRect)
+        }
         let orderRevision = pdf.session.orderRevision
         let isReorderOperation: Bool = {
             if case let .organize(op, _, _) = hunk.kind { return op == "delete" || op == "move" }

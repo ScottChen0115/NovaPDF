@@ -60,7 +60,7 @@ struct HoveredTable: Equatable {
         hoverTask = Task { [weak self, weak pdf] in
             // Let a fast cursor crossing skip unnecessary PDF decoding/OCR.
             do {
-                try await Task.sleep(for: .milliseconds(140))
+                try await Task.sleep(for: .milliseconds(320))
                 guard let self, let pdf, self.waitingFor == key, !pdf.sessionClosed else { return }
                 let ast = try await pdf.pageLayout(key.page)
                 try Task.checkCancellation()
@@ -146,12 +146,13 @@ private struct SmartTablePill: View {
     let table: HoveredTable
     let pdf: PDFController
     let agent: AgentSession
+    @State private var copied = false
 
     var body: some View {
         HStack(spacing: 2) {
             Image(systemName: "tablecells").foregroundStyle(DesignTokens.accentPrimary)
                 .accessibilityHidden(true)
-            Button("复制 Markdown", action: copyMarkdown)
+            Button(copied ? "✓ 已复制" : "复制 Markdown", action: copyMarkdown)
             Button("导出 CSV…", action: exportCSV)
             Button("AI 解读") { explain() }.disabled(agent.busy)
         }
@@ -172,6 +173,11 @@ private struct SmartTablePill: View {
         guard stillCurrent else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(table.grid.toMarkdown(), forType: .string)
+        copied = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.4))
+            copied = false
+        }
     }
 
     private func exportCSV() {
